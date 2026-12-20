@@ -1325,11 +1325,13 @@ function ruTakeDeckCards(p,n,bottom,visit){
 }
 function draw(who,n){
   const p=G[who];
-  return ruTakeDeckCards(p,n,false,dc=>{
+  const got=ruTakeDeckCards(p,n,false,dc=>{
     delete dc._evolutionOrigin;
     if(G._drawToDrop&&G._drawToDrop[who]>0){G._drawToDrop[who]--;ruDrop(p,dc);log(`${sideSubjectLabel(who)} ${isLocalHumanSeat(who)?'draw':'draws'} ${dc.name}, which is sent to the Drop.`,'dmg');}
     else{p.hand.push(dc);if(window.ruDrawnHook)window.ruDrawnHook(who,dc);}
   });
+  ruBigHandWatch();   // a hand a draw took past 6 cards is offered the Big-Hand Switchdraw (see there)
+  return got;
 }
 // Deck-out only counts at the moment a draw is actually attempted and fails — combine it with
 // whatever else is true for both sides RIGHT NOW so Loss vs Collapse (deck-out + another loss-con
@@ -3203,8 +3205,10 @@ function beginPhaseBase(ph){
     if(G.gameOver||(G.eliminated&&G.eliminated[G.turn]))return;
     // FIRST TURN PER PLAYER: Action Cards must be switchdrawn. Area and Rank³+ are optional for the human only.
     const firstForThisPlayer=!p._firstDrawDone;
+    if(firstForThisPlayer)p._firstDrawDone=true;
+    const drawSeat=G.turn;
+    const drawRest=function(){
     if(firstForThisPlayer){
-      p._firstDrawDone=true;
       // A HUMAN turn seat switchdraws interactively. Every client enters switchdraw mode; only the turn
       // player's own device opens the switchdraw prompt, and the others apply that player's relayed
       // switches ('sd') and completion ('sdDone'). A bot seat auto-switches below.
@@ -3242,13 +3246,21 @@ function beginPhaseBase(ph){
         log(`${turnSubject} switchdraws ${aiAC.length} Action Card(s).`,'info');
       }
     }
-    // Big-Hand Switchdraw is a rule for EVERY player: a human turn seat is offered it (as that player's own
-    // prompt, mirrored on the other screens), a bot seat decides for itself.
-    if(botTurn)aiCheckBigHandSwitchdraw(G.turn);
-    else checkBigHandSwitchdraw(G.turn);
     renderAll();
     if(botTurn)setTimeout(()=>aiDo('promotion'),700);
     else if(myTurn)setHint('Draw complete. Advance \u2192');
+    };
+    // The turn has begun with 7+ cards in hand (those 2 cards, or a hand that grew on another player's turn) and the Rank
+    // Zone still Rank 0: the Big-Hand Switchdraw offer (ruBigHandWatch) comes first, and the rest of the Draw Phase —
+    // the switchdraws — goes on with the hand its answer leaves.
+    ruBigHandWatch();
+    if(p._bigHandDue&&window.ruWhenSettled){
+      renderAll();
+      window.ruWhenSettled(function(){return !G||G.gameOver||!G[drawSeat]||(!G[drawSeat]._bigHandDue&&!ruPromptPending());},
+        function(){if(G&&!G.gameOver&&G.phase==='draw'&&G.turn===drawSeat&&G.mode==='normal')drawRest();},{defer:true});
+      return;
+    }
+    drawRest();
   }
   else if(ph==='promotion'){
     log(`${turnPossessive} Promotion Phase.`);
@@ -6272,7 +6284,7 @@ window.updEliminatedVisuals=updEliminatedVisuals;
 function ruEngineRender(){return !ruIsOnline()||!!(window._ruCheckpoint||(G&&G._inInput));}
 window.ruEngineRender=ruEngineRender;
 function renderAllBase(){
-  if(ruEngineRender())ruAreaPassivesNow();
+  if(ruEngineRender()){ruAreaPassivesNow();ruBigHandWatch();}
   updHUD();renderHudStrip();
   // Every seat paints onto its own board (sideZoneId: this screen's seat at the bottom, the other on top).
   ['player','ai','ai2','ai3'].forEach(function(w){
@@ -8776,49 +8788,86 @@ function checkSkillFlags_casualtyCalc(aWho,dWho,att,def,casCount){
 }
 
 
-// ═══ BIG-HAND SWITCHDRAW CHECK ═══
-// Offered to a HUMAN seat w at its own Draw Phase. The offer is w's own decision: w's device answers it and
-// every other screen mirrors it until w's relayed choice arrives.
-function checkBigHandSwitchdraw(w){
-  w=w||ruActor();
-  const p=G[w];
-  if(!p||p.bigHandSwitchdrawUsed)return;
-  if(G.exchange<3)return; // only after turn 2
-  if((p.rankZone.rank||0)>0)return; // must still be Rank⁰
-  if(p.hand.length<7)return; // need 7+ cards
-  // Show offer
+// ═══ BIG-HAND SWITCHDRAW ═══
+// During a player's OWN turn, the moment their hand holds 7 or more cards while their Rank Zone is still Rank 0, they
+// may switchdraw the whole hand (once per game): every hand card goes back into the Deck (15 cards below the top) and
+// as many new cards are drawn. Any turn of the game, Action Cards in hand or not. It does not matter what put the
+// cards in the hand — the Draw Phase, an effect that draws or adds to hand, an opponent's effect: the rule watches the
+// hand's SIZE. A hand that reached 7+ on another player's turn is offered when its owner's turn begins (right after
+// the Draw Phase's cards, before that Draw Phase's switchdraw). ruBigHandWatch runs after every draw, in the Draw
+// Phase, and with the render-time engine passes (renderAllBase — online only at the points every screen shares), so
+// every screen sees the same hand reach 7+ at the same point of the game.
+// The offer waits until whatever grew the hand has finished resolving (a settled continuation: no prompt, skill or
+// Casualty Draw pending) and then opens as that player's OWN prompt (ruOwnPrompt): their device — or their bot
+// driver, through the legal input {modal,i} — answers it, every other screen mirrors it. A seat played by the local
+// bot (classic solo) decides on the spot. A Pass stands for the rest of that turn — unless the hand drops to 6 or
+// fewer and grows past 6 again; at the player's next turn it is offered again while the conditions still hold.
+function ruBigHandRankZero(p){
+  const c=p&&p.rankZone;
+  return !c||(Number(effRank(c))||0)<=0;   // the Rank Zone's Rank as the board shows it (Rank MAX / ULTRA included)
+}
+function ruBigHandEligible(w){
+  const p=G&&G[w];
+  if(!p||G.gameOver||(G.eliminated&&G.eliminated[w]))return false;
+  if(G.turn!==w)return false;                   // only on the player's own turn
+  if(p.bigHandSwitchdrawUsed)return false;      // once per game
+  return (p.hand||[]).length>=7&&ruBigHandRankZero(p);
+}
+// Watch every hand: an offer is due for a 7+ hand on its owner's turn unless one was already made for it this turn.
+function ruBigHandWatch(){
+  if(typeof G==='undefined'||!G||G.gameOver||G._simulating)return;
+  const turnNo=G._turnNo||0;
+  (G.sideOrder||['player','ai']).forEach(function(w){
+    const p=G[w];
+    if(!p||!Array.isArray(p.hand)||(G.eliminated&&G.eliminated[w]))return;
+    if(p.hand.length<7){p._bigHandOfferedTurn=null;return;}   // back at 6 or fewer: growing past 6 again is a new offer
+    if(p._bigHandOfferedTurn===turnNo)return;                  // this 7+ hand was already offered this turn
+    if(!ruBigHandEligible(w))return;
+    p._bigHandOfferedTurn=turnNo;
+    p._bigHandDue=true;
+    const offer=function(){ruBigHandOffer(w);};
+    if(window.ruWhenSettled)window.ruWhenSettled(ruBigHandSettled,offer,{defer:true});
+    else setTimeout(offer,0);
+  });
+}
+// The table has settled: nothing that is still resolving (a prompt, a skill, Casualty Draws) can still change the hand.
+function ruBigHandSettled(){
+  if(typeof G==='undefined'||!G||G.gameOver)return true;
+  if(ruPromptPending())return false;
+  if(typeof SF!=='undefined'&&SF)return false;
+  return !(window._RUcbusy||(window._RUcq&&window._RUcq.length));
+}
+function ruBigHandOffer(w){
+  const p=G&&G[w];
+  if(!p||!p._bigHandDue)return;
+  p._bigHandDue=false;
+  if(!ruBigHandEligible(w))return;               // the hand shrank again, the Rank Zone left Rank 0, the game ended…
+  if(ruBotControlledSeat(w)){ruBigHandSwitch(w);return;}
+  const n=p.hand.length;
+  // (the Draw Phase offers it before its own switchdraw; should a hand still grow while that switchdraw is open, its
+  // dialog — the player's private view — steps aside and comes back with the hand the answer leaves)
+  const inSwitchdraw=G.mode==='switchdraw';
+  if(inSwitchdraw)ruCloseSwitchdrawDialog();
+  const reopen=function(){if(inSwitchdraw&&G&&G.mode==='switchdraw'&&G.phase==='draw')setTimeout(function(){openSwitchdrawModal(!!G._sdFirst);},0);};
   ruOwnPrompt(w);
-  openModal('Big-Hand Switchdraw Available',
-    `<p style="font-size:.85rem;">You have ${p.hand.length} cards and have not yet reached Rank¹ after turn 2. You may switchdraw your entire hand once per game.</p>
-     <p style="font-size:.8rem;color:var(--text-dim);">All cards return to your deck (15+ cards below top), then you draw ${p.hand.length} replacement cards.</p>`,
-    [{label:`Switchdraw All ${p.hand.length} Cards`,cls:'mb-skill',fn:()=>{
-      closeModal();
-      p.bigHandSwitchdrawUsed=true;
-      const count=p.hand.length;
-      p.hand.forEach(c=>{const ins=Math.min(p.deck.length,15);p.deck.splice(ins,0,c);});
-      p.hand=[];
-      draw(w,count);
-      log(`Big-Hand Switchdraw: ${sideSubjectLabel(w)} returned ${count} cards to the Deck and drew ${count} new cards.`,'imp');
-      renderAll();
-    }},{label:'Pass',fn:()=>closeModal()}]
-  );
+  openModal('Big-Hand Switchdraw',
+    `<p style="font-size:.85rem;">${sideSubjectLabel(w)} ${isLocalHumanSeat(w)?'have':'has'} ${n} cards in hand and ${sidePossLower(w)} Rank Zone is still Rank 0. ${sideSubjectLabel(w)} may switchdraw ${isLocalHumanSeat(w)?'your':'their'} whole hand (once per game).</p>
+     <p style="font-size:.8rem;color:var(--text-dim);">Every hand card goes back into the Deck (15 cards below the top), then ${n} new cards are drawn.</p>`,
+    [{label:`Switchdraw Whole Hand (${n})`,cls:'mb-skill',fn:function(){closeModal();ruBigHandSwitch(w);reopen();}},
+     {label:'Pass',fn:function(){closeModal();reopen();}}]);
   ruClearPrompt(w);
 }
-// Bot big-hand switchdraw (auto) for bot seat w
-function aiCheckBigHandSwitchdraw(w){
-  w=w||'ai';
-  const ai=G[w];
-  if(!ai||ai.bigHandSwitchdrawUsed)return;
-  if(G.exchange<3)return;
-  if((ai.rankZone.rank||0)>0)return;
-  if(ai.hand.length<7)return;
-  const count=ai.hand.length;
-  ai.hand.forEach(c=>{const ins=Math.min(ai.deck.length,15);ai.deck.splice(ins,0,c);});
-  ai.hand=[];ai.bigHandSwitchdrawUsed=true;
+function ruBigHandSwitch(w){
+  const p=G[w];if(!p)return;
+  const count=p.hand.length;
+  p.bigHandSwitchdrawUsed=true;
+  p.hand.forEach(c=>{const ins=Math.min(p.deck.length,15);p.deck.splice(ins,0,c);});
+  p.hand=[];
   draw(w,count);
-  log(`${sidePossessiveLabel(w)} big-hand switchdraw: returned ${count} cards, drew ${count}.`,'info');
+  log(`Big-Hand Switchdraw: ${sideSubjectLabel(w)} returned ${count} cards to the Deck and drew ${count} new cards.`,'imp');
   renderAll();
 }
+window.ruBigHandWatch=ruBigHandWatch;window.ruBigHandEligible=ruBigHandEligible;
 
 
 // ═══ DEFENDING AN ATTACK — the defender's own decisions, for EVERY human defender ═══
