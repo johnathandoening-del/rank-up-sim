@@ -87,7 +87,13 @@ replays; `MODE=tag2v2|team2v2 node tools/headless/hostsim.js` — the thinking b
       partner" (first opponent C, next D, partner B); a four-seat start builds the match on every client
       (`tools/headless/online2v2.js`: real server, seating by role, four clients in lockstep). 2v2 results are not rated.
 - [x] Every room is made for its creator's menu mode (2026-10-30): Standard 2 seats, 1v1v1 3, Royale 4, 2v2 Tag /
-      Team 4 (Tournament / AI vs AI make a Standard room); a joiner's own menu mode never changes the room.
+      Team 4 (Tournament / AI vs AI make a Standard room). A joiner on Standard (the menu's default: no preference)
+      takes the room as it is.
+- [x] A 1v1v1 / Royale / 2v2 choice is never seated in another kind of room (2026-12-19 — "multiplayer only forces
+      1v1"): a Standard room where one person waits becomes the joiner's kind (that person stays seat 0, A, and gets
+      `room-kind`); any other room answers with what it is (`room-kind` error). Joining a room again when no match is on
+      (waiting, or the last match is over) is a fresh join with what the player picks now — a room once used for a
+      1v1 used to keep its old claim and start another 1v1.
 - [x] Bots in empty seats (2026-10-30, "Bots fill empty seats", rooms of 3+ seats): once two people are in, the match
       starts 15 s after the last join (each join starts the wait again) with a bot in every seat nobody took — the
       creator's menu picks for those seats (Player C / D / partner B, or players 2–4) at the menu's bot level. One

@@ -181,6 +181,37 @@ async function playLockstep(label, people, start) {
     problems += await playLockstep('1v1v1 (2 people + 1 bot)', [t1, t2], t1.start);
     [t1, t2].forEach((x) => x.ws.close());
 
+    // a 2v2 choice is never seated in a 1v1: the Standard room where one person waits becomes a Tag room
+    const s1 = await client('KINDSWITCH', 'Ann', 'light', { botFill: true });
+    eq([s1.joined.mode || null, s1.joined.size], [null, 2], 'kind: a Standard creator makes a 1v1 room');
+    const s2 = await client('KINDSWITCH', 'Bea', 'zero', { mode: 'tag2v2', role: 'partner' });
+    await until(() => got(s1, 'room-kind').length, 2000);
+    eq([got(s1, 'room-kind')[0].mode, got(s1, 'room-kind')[0].size, got(s1, 'room-kind')[0].seatIdx], ['tag2v2', 4, 0], 'kind: the waiting player is told the room is now 2v2 Tag (they stay A)');
+    eq([s2.joined.mode, s2.joined.size, s2.joined.seatIdx], ['tag2v2', 4, 3], 'kind: the Tag joiner sits as the partner, B');
+    await until(() => s1.start && s2.start, FILL_MS + 6000);
+    eq([s1.start.mode, s1.start.size, s1.start.bots], ['tag2v2', 4, [null, 'basic-1', 'basic-1', null]], 'kind: a Tag match starts — never a 1v1 — with bots in C and D');
+    [s1, s2].forEach((x) => x.ws.close());
+
+    // two different 3-4 seat choices: the joiner is told what the room is, never seated in it
+    const k1 = await client('KINDCLASH', 'Ann', 'light', { mode: 'royale4', botFill: true });
+    const k2 = await client('KINDCLASH', 'Bea', 'zero', { mode: 'team2v2', role: 'opponent' });
+    ok(!k2.joined && /Royale room/.test(k2.error || '') && /2v2 Team/.test(k2.error || ''), 'kind: a 2v2 Team joiner is told the room is a Royale room');
+    [k1, k2].forEach((x) => x.ws.close());
+
+    // after a finished 1v1, joining the same room again with Tag gives a Tag room — not another 1v1
+    const f1 = await client('AFTER1V1', 'Ann', 'light', { botFill: true });
+    const f2 = await client('AFTER1V1', 'Bea', 'zero');
+    await until(() => f1.start && f2.start, 8000);
+    eq(f1.start.size, 2, 'rejoin: a 1v1 was played in this room');
+    f1.ws.send(JSON.stringify({ type: 'result', winner: 'player1' }));
+    await wait(300);
+    f1.ws.close(); await wait(300);
+    const f1b = await client('AFTER1V1', 'Ann', 'light', { mode: 'tag2v2', role: 'partner', botFill: true });
+    ok(!f1b.error && f1b.joined.mode === 'tag2v2' && f1b.joined.seatIdx === 3, 'rejoin: the same player joining again with Tag gets the partner seat of a Tag room (' + JSON.stringify(f1b.joined && { mode: f1b.joined.mode, seat: f1b.joined.seatIdx }) + ')');
+    await until(() => got(f2, 'room-kind').length, 2000);
+    eq(got(f2, 'room-kind').length ? got(f2, 'room-kind')[0].mode : null, 'tag2v2', 'rejoin: the other player, still in the room, is told it is now a Tag room');
+    [f1b, f2].forEach((x) => x.ws.close());
+
     // no bots wanted: the room waits for people
     const n1 = await client('NOBOTS', 'Ann', 'light', { mode: 'team2v2', botFill: false });
     const n2 = await client('NOBOTS', 'Cal', 'zero', { role: 'opponent' });

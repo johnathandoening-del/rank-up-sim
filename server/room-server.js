@@ -49,6 +49,7 @@ const ENGINE_SEATS = ['player', 'ai', 'ai2', 'ai3'];
 const MODE_SEATS = { '1v1v1': 3, royale4: 4, tag2v2: 4, team2v2: 4 };
 const TEAM_MODES = ['tag2v2', 'team2v2'];
 function isTeamRoom(room) { return TEAM_MODES.indexOf(room.mode) !== -1; }
+function kindName(mode) { return ({ '1v1v1': '1v1v1', royale4: 'Royale', tag2v2: '2v2 Tag', team2v2: '2v2 Team' })[mode] || 'Standard 1v1'; }
 function seatCount(room) { return room.size || 2; }
 function seatIdxs(room) { const out = []; for (let i = 0; i < seatCount(room); i++) out.push(i); return out; }
 // Bots: in a room of 3+ seats whose creator wants them, once two people are in the match starts BOT_FILL_MS after the
@@ -208,9 +209,13 @@ function armBotFill(room, code){
   room.botFillTimer = setTimeout(function(){
     room.botFillTimer = null; room.botFillAnnounced = false;
     if (room.started || humanIdxs(room).length < 2) return;
-    fillBots(room);
-    console.log(`[bots] room=${code} seats ${seatIdxs(room).filter(i => isBotSeat(room, i)).map(i => SEATS[i]).join(',')} are bots`);
-    if (bothConnected(room)) confirmLoadoutsThen(room, function(){ if (!room.started) startMatch(room, code); });
+    // everyone's current picks first — the creator's bots included (their menu may have changed, or the room's kind)
+    confirmLoadoutsThen(room, function(){
+      if (room.started) return;
+      fillBots(room);
+      console.log(`[bots] room=${code} seats ${seatIdxs(room).filter(i => isBotSeat(room, i)).map(i => SEATS[i]).join(',')} are bots`);
+      if (bothConnected(room)) startMatch(room, code);
+    }, function(r){ return !r.started && humanIdxs(r).length >= 2 && humanIdxs(r).every(i => r.seatSocket[i] && r.seatSocket[i].readyState === 1); });
   }, BOT_FILL_MS);
 }
 function fillBots(room){
@@ -255,11 +260,12 @@ function readLoadout(msg){
 // class, Δ Deck, Area Support, Allow Evolutions — so what they picked while waiting in the room is what the
 // match is built from (not what they had when they first joined). A client that doesn't answer in time
 // (an older build) is started with its last known loadout.
-function confirmLoadoutsThen(room, go){
+// (ready: what must still hold when the answers are in — by default, every seat present)
+function confirmLoadoutsThen(room, go, ready){
   if (room.loadout) clearTimeout(room.loadout.timer);
   const pending = new Set(seatIdxs(room).filter(i => room.seatSocket[i] && room.seatSocket[i].readyState === 1));
   const lo = { pending, go, timer: null };
-  lo.finish = function(){ if (room.loadout !== lo) return; clearTimeout(lo.timer); room.loadout = null; if (bothConnected(room)) go(); };
+  lo.finish = function(){ if (room.loadout !== lo) return; clearTimeout(lo.timer); room.loadout = null; if ((ready || bothConnected)(room)) go(); };
   lo.timer = setTimeout(lo.finish, 5000);
   room.loadout = lo;
   pending.forEach(i => send(room.seatSocket[i], { type: 'loadout-request' }));
@@ -380,11 +386,8 @@ wss.on('connection', (ws) => {
       const clientId = String(msg.clientId || ('anon-' + Math.random().toString(36).slice(2))).slice(0, 64);
       let room = rooms.get(code);
       if (!room) { room = newRoom(); rooms.set(code, room); }
-      // The room's kind is its creator's: the first seated player's menu mode (MODE_SEATS; anything else plays 1v1).
-      if (!msg.spectator && !room.started && !seatIdxs(room).some(i => room.seatMeta[i])) {
-        room.mode = Object.prototype.hasOwnProperty.call(MODE_SEATS, msg.mode) ? msg.mode : null;
-        room.size = room.mode ? MODE_SEATS[room.mode] : 2;
-      }
+      // The kind this player picked in their menu (MODE_SEATS; Standard — the menu's default — is null: no preference).
+      const want = Object.prototype.hasOwnProperty.call(MODE_SEATS, msg.mode) ? msg.mode : null;
 
       // ── SPECTATOR: no seat, read-only. Gets the current setup + full action log to build the live state, and
       // then the live action stream. Never counts toward seats / start / rematch. ──
@@ -402,6 +405,15 @@ wss.on('connection', (ws) => {
       // ── RECONNECT: this clientId already owns a seat here (held open during grace, or a live reload) ──
       let seatIdx = -1;
       for (let i = 0; i < seatCount(room); i++) { if (room.seatMeta[i] && room.seatMeta[i].clientId === clientId) { seatIdx = i; break; } }
+      // Only a match in progress is resumed. In a room with no match on (waiting, or the last match is over), joining
+      // again is a fresh join — what this player picks now (their mode, class, Δ Deck) counts, not what they had when
+      // they first sat down (a room once used for 1v1 kept turning every later Tag / Team join into another 1v1).
+      if (seatIdx !== -1 && !(room.started && !room.resultRecorded)) {
+        freeSeat(room, code, seatIdx);
+        room = rooms.get(code);
+        if (!room) { room = newRoom(); rooms.set(code, room); }
+        seatIdx = -1;
+      }
       if (seatIdx !== -1) {
         if (room.seatGrace[seatIdx]) { clearTimeout(room.seatGrace[seatIdx]); room.seatGrace[seatIdx] = null; }
         try { const old = room.seatSocket[seatIdx]; if (old && old !== ws) old.close(); } catch(_){}
@@ -423,6 +435,28 @@ wss.on('connection', (ws) => {
           confirmLoadoutsThen(room, function(){ if (!room.started) startMatch(room, code); });
         }
         return;
+      }
+
+      // ── The room's kind. An empty room takes this player's. A player with no preference (Standard) takes the room as
+      // it is. A player who picked a 1v1v1 / Royale / 2v2 room is never seated in a different kind of room: a Standard
+      // room where one person is waiting becomes theirs (that person keeps seat 0 — A — and is told); any other room says
+      // what kind it is instead. ──
+      const humansIn = humanIdxs(room);
+      if (!humansIn.length && !room.started) { room.mode = want; room.size = want ? MODE_SEATS[want] : 2; }
+      else if (want && want !== room.mode) {
+        if (room.started || room.mode || humansIn.length !== 1) {
+          send(ws, { type: 'error', code: 'room-kind', msg: 'Room "' + code + '" is ' + (room.started ? 'playing ' : '') + 'a ' + kindName(room.mode) + ' room' +
+            (room.started ? ' right now' : '') + ' — you picked ' + kindName(want) + '. Set the Mode menu to ' + kindName(room.mode) + ' to join it, or use another room code.' });
+          return;
+        }
+        const w = humansIn[0];
+        if (w !== 0) {   // (the waiting person moves to seat 0 — A)
+          room.seatMeta[0] = room.seatMeta[w]; room.seatSocket[0] = room.seatSocket[w]; room.seatMeta[w] = null; room.seatSocket[w] = null;
+          if (room.seatSocket[0]) room.seatSocket[0]._seatIdx = 0;
+        }
+        room.mode = want; room.size = MODE_SEATS[want];
+        broadcast(room, { type: 'room-kind', mode: room.mode, size: seatCount(room), by: cleanName(msg.name) || 'guest', seatIdx: 0, players: roomPlayers(room) });
+        console.log(`[kind] room=${code} → ${room.mode} (asked for by ${cleanName(msg.name)})`);
       }
 
       // ── NEW seat: the lowest empty index; in a 2v2 room the joiner's role decides — an opponent takes C then D
@@ -601,8 +635,10 @@ function freeSeat(room, code, idx) {
   room.seatMeta[idx] = null; room.seatSocket[idx] = null;
   const anyLeft = humanIdxs(room).length || liveSockets(room).length;
   if (!anyLeft) { if (room.botFillTimer) clearTimeout(room.botFillTimer); rooms.delete(code); console.log(`[gc] room ${code} emptied`); return; }
-  // Reset for a clean new match and compact the remaining player down to seat 0.
+  // Reset for a clean new match and compact the remaining player down to seat 0. (The others are sent back to the lobby
+  // — 'reset' — only when a match was on; someone leaving a room still waiting to start is just a leave.)
   if (room.loadout) { clearTimeout(room.loadout.timer); room.loadout = null; }
+  const wasStarted = room.started;
   room.started = false; room.seed = newSeed(); room.seq = 0; room.log = []; room.rematchVotes.clear();
   room.clock=null;room.clockReady=seatIdxs(room).map(()=>false);
   if (seatCount(room) > 2) {   // 3-4 seats: the others keep their seats; the bots go; free seats wait for players (or bots again)
@@ -610,7 +646,7 @@ function freeSeat(room, code, idx) {
     room.botHost = null;
     room.timeControl = room.timeControl || ((room.seatMeta.find(Boolean) || {}).timeControl || null);
     broadcast(room, { type: 'peer', event: 'leave', seat: leaverSeat, name: leaver ? leaver.name : null, players: roomPlayers(room) });
-    broadcast(room, { type: 'reset', reason: 'opponent-left' });
+    if (wasStarted) broadcast(room, { type: 'reset', reason: 'opponent-left' });
     console.log(`[leave] room=${code} (${room.mode}) → waiting for a player in seat ${leaverSeat}`);
     armBotFill(room, code);
     return;
@@ -623,7 +659,7 @@ function freeSeat(room, code, idx) {
   room.seatGrace = [null, null, null, null];
   if (survivorSocket) { survivorSocket._seatIdx = 0; }
   broadcast(room, { type: 'peer', event: 'leave', seat: leaverSeat, name: leaver ? leaver.name : null, players: roomPlayers(room) });
-  broadcast(room, { type: 'reset', reason: 'opponent-left' });
+  if (wasStarted) broadcast(room, { type: 'reset', reason: 'opponent-left' });
   console.log(`[leave] room=${code} → reset; ${liveSockets(room).length} waiting`);
 }
 

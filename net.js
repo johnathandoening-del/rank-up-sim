@@ -195,7 +195,7 @@
         var tickBots = function(){
           var s = Math.max(0, Math.ceil((until - Date.now()) / 1000));
           if (state.active || !s) { stopBotCountdown(); if (!state.active) setStatus('Seating the bots — starting…', 'ok'); return; }
-          setStatus('Starting in ' + s + 's: ' + (nb > 1 ? nb + ' bots take the empty seats' : 'a bot takes the empty seat') + ' unless more players join.', 'ok');
+          setStatus(roomKind(state.roomMode, state.roomSize) + ' room "' + (state.room || '') + '" — starting in ' + s + 's: ' + (nb > 1 ? nb + ' bots take the empty seats' : 'a bot takes the empty seat') + ' unless more players join.', 'ok');
         };
         botTimer = setInterval(tickBots, 500); tickBots();
         break;
@@ -203,6 +203,13 @@
       case 'bot-host':
         // another player's screen dropped: this one may now drive the bots
         if (window.RUBots && RUBots.setHost) RUBots.setHost(!state.spectator && msg.seat === state.mySeat);
+        break;
+      case 'room-kind':
+        // someone joined who picked a 1v1v1 / Royale / 2v2 room: the room this player was waiting in is now that kind
+        state.roomMode = msg.mode || null; state.roomSize = msg.size || 2;
+        if (msg.seatIdx != null) state.mySeat = msg.seatIdx;
+        log2((msg.by || 'A player') + ' asked for ' + roomKind(state.roomMode, state.roomSize) + ' — room "' + (state.room || '') + '" is now that kind.');
+        setStatus((msg.by || 'A player') + ' picked ' + roomKind(state.roomMode, state.roomSize) + ': room "' + (state.room || '') + '" is now a ' + roomKind(state.roomMode, state.roomSize) + ' room. You are ' + seatLabel(state.roomMode, state.mySeat) + '.', 'ok');
         break;
       case 'loadout-request':
         // The room is about to start a match: confirm what this player has picked right now.
@@ -241,6 +248,8 @@
         } else if (msg.event === 'join' && !state.active) {
           if ((state.roomSize || 2) > 2) setStatus((msg.name || 'A player') + ' joined — ' + ((msg.players || []).length) + ' of ' + state.roomSize + ' seats taken.', 'ok');
           else setStatus((msg.name || 'An opponent') + ' joined — starting…', 'ok');
+        } else if (msg.event === 'leave' && !state.active) {
+          setStatus((msg.name || 'A player') + ' left the room — waiting for players to join…', 'ok');
         }
         break;
       case 'clock':
@@ -328,7 +337,11 @@
       state.name = name || 'Guest';
       state.intentionalClose = false;
       if (!o._resume) { state.roomMode = null; state.roomSize = 2; }   // a new room: its kind comes with 'joined'
-      state.lastConnect = { url: url, room: room, name: state.name, cls: myClass, spectator: !!o.spectator };   // remembered for auto-reconnect
+      // mode / role: the menu's now — or, reconnecting, what this player joined with (the menu may have changed since)
+      var prev = state.lastConnect || {}, roleEl0 = document.getElementById('online-role');
+      var joinMode = (o._resume && 'mode' in prev) ? prev.mode : (window.ruOnlineRoomMode ? ruOnlineRoomMode() : null);
+      var joinRole = (o._resume && 'role' in prev) ? prev.role : (o.role || (roleEl0 && roleEl0.value) || null);
+      state.lastConnect = { url: url, room: room, name: state.name, cls: myClass, spectator: !!o.spectator, mode: joinMode, role: joinRole };   // remembered for auto-reconnect
       var wsUrl = url || ('ws://' + (location.hostname || 'localhost') + ':8833');
       if (ws) { try { var old = ws; ws = null; old.close(); } catch(e){} }
       ws = new WebSocket(wsUrl);
@@ -342,10 +355,9 @@
         // `evo` is this player's Allow-Evolutions choice (the room uses the host's — Player 1's — for the match).
         var lo = currentLoadout(o.cls);
         // clientId lets the server give us back our SAME seat on reconnect; build lets it reject a stale client.
-        // mode: the menu's mode — a new room is made for exactly that (Standard 1v1, 1v1v1, Royale, 2v2 Tag / Team).
-        var roomMode = window.ruOnlineRoomMode ? ruOnlineRoomMode() : null;
-        var roleEl = document.getElementById('online-role');
-        ws.send(JSON.stringify({ type:'join', mode: roomMode, role: (o.role || (roleEl && roleEl.value) || null), room:room, name:state.name, cls:lo.cls, deltaDeck:lo.deltaDeck, areaSupport:lo.areaSupport, actionSupport:lo.actionSupport, evo:lo.evo, timeControl:lo.timeControl, botFill:lo.botFill, bots:lo.bots, build: state.loadedBuild || null, clientId: clientId(), spectator: !!o.spectator })); };
+        // mode: the menu's mode — a new room is made for exactly that (Standard 1v1, 1v1v1, Royale, 2v2 Tag / Team), and a
+        // 1v1v1 / Royale / 2v2 choice is never seated in another kind of room (the room says so instead).
+        ws.send(JSON.stringify({ type:'join', mode: joinMode, role: joinRole, room:room, name:state.name, cls:lo.cls, deltaDeck:lo.deltaDeck, areaSupport:lo.areaSupport, actionSupport:lo.actionSupport, evo:lo.evo, timeControl:lo.timeControl, botFill:lo.botFill, bots:lo.bots, build: state.loadedBuild || null, clientId: clientId(), spectator: !!o.spectator })); };
       ws.onmessage = function(ev){ if (thisWs !== ws) return; try { handle(JSON.parse(ev.data)); } catch(e){ console.error('[net] bad msg', e); } };
       ws.onclose = function(){ if (thisWs !== ws) return;   // superseded by a newer socket (reconnect) — ignore
         state.connected = false; log2('disconnected');
