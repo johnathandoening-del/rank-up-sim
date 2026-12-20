@@ -3248,7 +3248,7 @@ function beginPhaseBase(ph){
     }
     renderAll();
     if(botTurn)setTimeout(()=>aiDo('promotion'),700);
-    else if(myTurn)setHint('Draw complete. Advance \u2192');
+    else if(myTurn)setHint(ruTurnHint(G.turn));
     };
     // The turn has begun with 7+ cards in hand (those 2 cards, or a hand that grew on another player's turn) and the Rank
     // Zone still Rank 0: the Big-Hand Switchdraw offer (ruBigHandWatch) comes first, and the rest of the Draw Phase —
@@ -3264,14 +3264,14 @@ function beginPhaseBase(ph){
   }
   else if(ph==='promotion'){
     log(`${turnPossessive} Promotion Phase.`);
-    if(myTurn){show('btn-sd');setHint('Play a Numeral from hand to promote (NP +1\u20133, Rank \u00b10 or +1), or Stand Down. Next Phase \u2192');}
+    if(myTurn){show('btn-sd');setHint(ruTurnHint(G.turn));}
     else if(botTurn)setTimeout(()=>aiDo('promotion'),700);
     renderAll();
     if(!botTurn)ruOfferOffTurnWindows('promotion');
   }
   else if(ph==='rally'){
     log(`${turnPossessive} Rally Phase.`);
-    if(myTurn){show('btn-sd');show('btn-rv');setHint('Flank from hand, Stand Down, or Relieve. Next Phase \u2192');}
+    if(myTurn){show('btn-sd');show('btn-rv');setHint(ruTurnHint(G.turn));}
     else if(botTurn)setTimeout(()=>aiDo('rally'),600);
     renderAll();
     if(!botTurn)ruOfferOffTurnWindows('rally');
@@ -3282,7 +3282,7 @@ function beginPhaseBase(ph){
     if(p.mx1NoActionNext){p.mx1NoActionNext=false;p.actUsed=ruEffectiveA(p);log('Maximum 1 effect: '+sideSubjectLabel(G.turn)+' cannot use Action Cards this turn.','dmg');}
     log(`${turnPossessive} Main Phase \u2014 ${maxA} Action slot(s). Use Skills/Area Cards.`);
     wildfireMainPhase(); // Wildfire passive triggers during its owner's opponent's Main Phase
-    if(myTurn){show('btn-sd');show('btn-rv');setHint(`Advantageous cards (${maxA} slots), Numeral Skills, Area Cards. Next Phase \u2192`);}
+    if(myTurn){show('btn-sd');show('btn-rv');setHint(ruTurnHint(G.turn));}
     else if(botTurn)setTimeout(()=>aiDo('main'),800);
     renderAll();
     if(!botTurn)ruOfferOffTurnWindows('main');
@@ -3290,7 +3290,7 @@ function beginPhaseBase(ph){
   else if(ph==='standby'){
     log(`${turnPossessive} Standby Phase.`);
     // A human seat advances only by its own Next Phase click; only a bot seat auto-advances.
-    if(myTurn){show('btn-sd');show('btn-rv');setHint('Advantageous cards, Numeral Skills, Area Cards still usable. Next Phase \u2192');}
+    if(myTurn){show('btn-sd');show('btn-rv');setHint(ruTurnHint(G.turn));}
     else if(botTurn)phaseAfter('battle',400);
     renderAll();
   }
@@ -3298,7 +3298,7 @@ function beginPhaseBase(ph){
     p.attacksUsed={};
     G._defState={};G._sgUsedThisAttack=false;
     log(`${turnPossessive} Battle Phase!`);
-    if(myTurn){show('btn-atk');show('btn-sd');setHint('\u2694 Declare Attack. You may use Safeguard/Retaliatory cards from hand now.');}
+    if(myTurn){show('btn-atk');show('btn-sd');setHint(ruTurnHint(G.turn));}
     else if(botTurn)setTimeout(()=>aiDo('battle'),900);
     renderAll();
     if(!botTurn)ruOfferOffTurnWindows('battle');
@@ -4210,7 +4210,11 @@ function tryFlank(card,slot){
 function standDownMode(){
   const me=ruActor();
   if(G.turn!==me||G.gameOver)return;
-  G.mode='standdown';clearHL();
+  G.mode='standdown';clearHL();ruMarkStandDown(me);
+  show('btn-can');setHint(ruTurnHint(me));renderAll();
+}
+// Mark seat me's cards that may be Stood Down (paint only).
+function ruMarkStandDown(me){
   const p=G[me],hk=function(sfx){const e=el(sideZoneId(me,sfx));if(e)e.classList.add('hk');};
   const ok=function(c,z){return c&&!(window.ruUnremovable&&window.ruUnremovable(c,me,z,true));};   // a card that cannot be removed cannot be Stood Down
   if(ok(p.leftFlank,'left-flank'))hk('lf');
@@ -4218,7 +4222,6 @@ function standDownMode(){
   if(ok(p.rankZone,'rank')&&p.rankZone.numeral>0)hk('rz');
   if(ok(p.rearFlank,'rear-flank'))hk('rear');
   if(ok(p.delta&&p.delta[0],'delta'))hk('delta');
-  show('btn-can');setHint('Click a card on your field (Rank, Flank, Rear, or \u0394) to Stand Down.');renderAll();
 }
 
 // ═══════════════════════════════════════════
@@ -4230,7 +4233,7 @@ function relieveMode(){
   const p=G[me];
   if(!p.leftFlank&&!p.rightFlank){log('No Flank Zone cards to Relieve.');return;}
   G.mode='relievewait';clearHL();
-  show('btn-can');setHint('Click a card from your hand to Relieve/Chief Flank with.');renderAll();
+  show('btn-can');setHint(ruTurnHint(me));renderAll();
 }
 function doRelieve(handIdx,card){
   try{
@@ -4320,23 +4323,25 @@ function tryRelieveFromHand(idx,card){
   const {targets,reason}=eligibleRelieveTargets(p,card);
   const mateTargets=ruPartnerChiefTargets(me,card),mate=ruPartnerOf(me);   // 2v2: Chief Flank with the partner's card
   if(!targets.length&&mateTargets.length){
-    G._chiefFlankPick={idx,card};G.mode='chiefpick';clearHL();
-    mateTargets.forEach(z=>{const e=el(sideZoneId(mate,z==='left-flank'?'lf':'rf'));if(e)e.classList.add('hk');});
-    show('btn-can');setHint(`${card.name} selected. Click your partner's glowing Flank card to Chief Flank with it, or Cancel.`);renderAll();
+    G._chiefFlankPick={idx,card};G.mode='chiefpick';clearHL();ruMarkChiefFlank(me,card);
+    show('btn-can');setHint(ruTurnHint(me));renderAll();
     return true;
   }
   if(!targets.length){
     log(reason||`No Flank Zone card is eligible to Relieve with ${card.name}.`,'dmg');
     return true;
   }
-  G._chiefFlankPick={idx,card};G.mode='chiefpick';clearHL();
-  const zoneElId={'left-flank':sideZoneId(me,'lf'),'right-flank':sideZoneId(me,'rf')};
-  targets.forEach(z=>{const e=el(zoneElId[z]);if(e)e.classList.add('hk');});
-  mateTargets.forEach(z=>{const e=el(sideZoneId(mate,z==='left-flank'?'lf':'rf'));if(e)e.classList.add('hk');});
+  G._chiefFlankPick={idx,card};G.mode='chiefpick';clearHL();ruMarkChiefFlank(me,card);
   show('btn-can');
-  setHint(`${card.name} selected. Click a glowing Flank Zone to replace it, or Cancel.`);
+  setHint(ruTurnHint(me));
   renderAll();
   return true;
+}
+// Mark the Flank Zones card may Relieve / Chief Flank for seat me — its own, and (2v2) its partner's (paint only).
+function ruMarkChiefFlank(me,card){
+  const p=G[me],mate=ruPartnerOf(me),mk=function(w,z){const e=el(sideZoneId(w,z==='left-flank'?'lf':'rf'));if(e)e.classList.add('hk');};
+  (eligibleRelieveTargets(p,card).targets||[]).forEach(z=>mk(me,z));
+  ruPartnerChiefTargets(me,card).forEach(z=>mk(mate,z));
 }
 
 // ═══════════════════════════════════════════
@@ -4481,7 +4486,7 @@ function startAttackMode(){
   if(!opponents.length)return; // no one left to attack -- the match should already be over
   // Free targeting: no up-front commitment to a single opponent. Pick your attacker, then click ANY
   // living opponent's red target zone — attack whichever, and as many, as you can this turn.
-  G.mode='atk';clearHL();hlSel();show('btn-can');setHint('Select your attacker (green glow = eligible).');renderAll();
+  G.mode='atk';clearHL();hlSel();show('btn-can');setHint(ruTurnHint(me));renderAll();
 }
 // Non-eliminated sides other than w, in this match's turn order.
 function livingOpponentsOf(w){
@@ -4565,14 +4570,14 @@ function cancelAll(){
   if(G.mode==='oppzonepick'&&G._oppZoneNoneOk&&typeof G._oppZoneCb==='function'){G.mode='normal';G._oppZoneCb(null,null,null);renderAll();refreshV10Buttons();return;}
   G.mode='normal';G.selAttacker=null;G.selAddon=null;G._addons=[];G.selRelieveTarget=null;G._chiefFlankPick=null;
   if(SF){if(window.ruActCancel)window.ruActCancel();SF=null;}   // an Action Card not paid for yet is not used
-  G._oppZoneCb=null;G._oppZoneFilter=null;G._oppZoneAnySide=null;G._oppZoneZones=null;G._oppZoneOwner=null;G._oppZoneNoneOk=null;
+  G._oppZoneCb=null;G._oppZoneFilter=null;G._oppZoneAnySide=null;G._oppZoneZones=null;G._oppZoneOwner=null;G._oppZoneNoneOk=null;G._oppZoneHint=null;
   clearHL();hide('btn-can');setHint('');
   clearHandHL();renderAll();
   refreshV10Buttons();
 }
-// Highlight the acting seat's eligible attackers (on that seat's own board).
-function hlSel(){
-  const me=ruActor(),p=G[me];
+// Highlight the acting seat's (or seat w's) eligible attackers (on that seat's own board).
+function hlSel(w){
+  const me=w||ruActor(),p=G[me];
   const chk=(sfx,card)=>{const e=el(sideZoneId(me,sfx));if(e&&card&&card.canAttack!==false&&atkLeft(card)>0&&!card.frozen&&!p.attacksUsed[card.id])e.classList.add('hs');};
   chk('rz',p.rankZone);chk('lf',p.leftFlank);chk('rf',p.rightFlank);
 }
@@ -4724,16 +4729,16 @@ function ruAttackParticipants(w,att){
   return cards.filter((c,i)=>c&&cards.findIndex(x=>x&&x.id===c.id)===i);
 }
 window.ruDeclareAttack=ruDeclareAttack;
-function hlTgt(){
-  // Highlight the targetable zones of EVERY living opponent of the acting seat, not just one committed side.
-  const me=ruActor();
+function hlTgt(w){
+  // Highlight the targetable zones of EVERY living opponent of the acting seat (or seat w), not just one committed side.
+  const me=w||ruActor();
   livingOpponentsOf(me).forEach(function(tSide){
     const pre=sideChrome(tSide).zonePrefix,ids={rank:'rz','left-flank':'lf','right-flank':'rf',delta:'delta'};
     RU_ATTACK_TARGET_ZONES.forEach(function(z){const e=el(pre+'-'+ids[z]);if(e&&ruIsLegalAttackTarget(me,tSide,z))e.classList.add('ht');});
   });
 }
-function hlAddon(attackerZone){
-  const me=ruActor(),p=G[me],att=zCard(p,attackerZone);if(!att)return;const committed=(G._addons||[]).map(a=>a.card.id);
+function hlAddon(attackerZone,w){
+  const me=w||ruActor(),p=G[me],att=zCard(p,attackerZone);if(!att)return;const committed=(G._addons||[]).map(a=>a.card.id);
   const chk=(zone,id)=>{const c=zCard(p,zone);if(!c||c.id===att.id||p.attacksUsed[c.id]||committed.includes(c.id)||atkLeft(c)<=0)return;if(canAddonTo(att,c)&&el(id))el(id).classList.add('ha');};
   ['rank','left-flank','right-flank','rear-flank','delta'].forEach(z=>chk(z,zId(me,z)));
   // 2v2: the partner's zones that may lend an Addon
@@ -4850,7 +4855,7 @@ function zoneClickL1(owner,zone){
         if(G._wildfireNegateFreeze===me){G._wildfireNegateFreeze=null;card.frozen=false;log(`Wildfire: negated the freeze on ${card.name}.`,'heal');}
         else{ruNotice(me,`${card.name} is frozen this turn.`);return;}
       }
-      G.selAttacker={zone,card};G.mode='addon';G._addons=[];if(zone==='delta')G._deltaActionCap=card.A||0;clearHL();hlAddon(zone);hlTgt();setHint(`${card.name} selected. Click blue zone(s) for Addon(s), or click a red target.`);renderAll();return;
+      G.selAttacker={zone,card};G.mode='addon';G._addons=[];if(zone==='delta')G._deltaActionCap=card.A||0;clearHL();hlAddon(zone);hlTgt();setHint(ruTurnHint(me));renderAll();return;
     }
     if(G.mode==='addon'){
       // An Addon is legal by RULE (canAddonTo etc.), checked from state — never from this screen's glow, so the
@@ -7382,34 +7387,119 @@ let _ruLogHold=null;
 window.ruLogHoldBegin=function(){const h={prev:_ruLogHold,buf:[]};_ruLogHold=h.buf;return h;};
 window.ruLogHoldEnd=function(h,show){_ruLogHold=h.prev;if(show)h.buf.forEach(function(e){log(e[0],e[1]);});};
 function log(msg,type){if(_ruLogHold){_ruLogHold.push([msg,type]);return;}const p=el('log');if(!p)return;const d=document.createElement('div');d.className='li'+(type?' '+type:'');d.textContent=String(msg==null?'':msg);p.appendChild(d);p.scrollTop=p.scrollHeight;}
-// The action bar (Next Phase / End Turn / Attack / Stand Down / Relieve / Cancel) and the hint line are THIS
-// screen's controls. A handler applying another player's input never writes them here; ruSyncTurnControls
-// (end of every render) shows the waiting state whenever it isn't this screen's turn.
+// THE ACTION BAR (Next Phase / End Turn / Attack / Stand Down / Relieve / Cancel) and the hint line belong to ONE
+// seat at a time, ruBarOwner(): the seat whose interaction the board is in — the owner of a card pick on the board
+// (whoever's turn it is: an effect's target, a counterattacker), else the attacker of a counterattack being resolved,
+// else the turn seat (its attacker choice, Stand Down, Chief Flank and plain phases included).
+// Online, a screen draws only its own bar: ruSyncTurnControls (end of every render) derives the buttons from the game
+// state every time, and the hint whenever the bar has just become this screen's (ruBarKey changed) — so when a window
+// another seat owned ends (a counterattack on your turn, an opponent's card pick), the bar is the state's, never what
+// that window left drawn. Between those moments the handlers' own wording stands (setHint, for the bar's owner only).
+var RU_BAR_BTNS=['btn-adv','btn-end','btn-atk','btn-sd','btn-rv','btn-can'];
+var RU_CANCEL_MODES=['atk','addon','standdown','relievewait','chiefpick','oppzonepick'];   // what Cancel answers
+function ruBarOwner(){
+  if(!G||!G.turn||G.gameOver)return null;
+  if(G.mode==='oppzonepick')return ruModeOwner();
+  if(G._counterFrame&&G[G._counterFrame.who])return G._counterFrame.who;
+  return ruModeOwner()||G.turn;
+}
+window.ruBarOwner=ruBarOwner;
+// Which window the bar is drawn for: its owner and that owner's moment (a card pick, a counterattack, its turn).
+function ruBarKey(){
+  const o=ruBarOwner();if(!o)return 'over';
+  if(G.mode==='oppzonepick')return o+'|pick';
+  if(G._counterFrame)return o+'|counter:'+G._counterFrame.stage;
+  return o+'|turn';
+}
+// btn-skill / btn-tutorial-help: written by the code running for this screen's seat (a handler applying another
+// player's input never writes them here).
 function ruControlsAreMine(){return !ruIsOnline()||!G._actor||isLocalHumanSeat(G._actor);}
-function setHint(t){if(!ruControlsAreMine())return;const e=el('hint');if(e)e.textContent=t;}
+// The bar and the hint: only for the bar's owner, on that owner's screen, and never from another player's input.
+function ruBarWritable(){
+  if(!ruIsOnline())return true;
+  const o=ruBarOwner();
+  return !!o&&isLocalHumanSeat(o)&&(!G._actor||G._actor===o);
+}
+var _ruHintKey=null;   // the bar (ruBarKey) the hint on this screen was last written for
+function setHint(t){if(!ruBarWritable())return;const e=el('hint');if(e)e.textContent=t;_ruHintKey=ruIsOnline()?ruBarKey():null;}
+// The turn player's own wording for where its turn stands: its board mode, else its phase (what the handlers write
+// on entering them).
+function ruTurnHint(w){
+  const p=G[w];
+  switch(G.mode){
+    case 'atk':return 'Select your attacker (green glow = eligible).';
+    case 'addon':return (G.selAttacker&&G.selAttacker.card)?`${G.selAttacker.card.name} selected. Click blue zone(s) for Addon(s), or click a red target.`:'';
+    case 'standdown':return 'Click a card on your field (Rank, Flank, Rear, or \u0394) to Stand Down.';
+    case 'relievewait':return 'Click a card from your hand to Relieve/Chief Flank with.';
+    case 'chiefpick':{
+      const pk=G._chiefFlankPick;if(!pk||!pk.card||!p)return '';
+      return eligibleRelieveTargets(p,pk.card).targets.length
+        ?`${pk.card.name} selected. Click a glowing Flank Zone to replace it, or Cancel.`
+        :`${pk.card.name} selected. Click your partner's glowing Flank card to Chief Flank with it, or Cancel.`;
+    }
+    case 'normal':break;
+    default:return '';
+  }
+  switch(G.phase){
+    case 'draw':return 'Draw complete. Advance \u2192';
+    case 'promotion':return 'Play a Numeral from hand to promote (NP +1\u20133, Rank \u00b10 or +1), or Stand Down. Next Phase \u2192';
+    case 'rally':return 'Flank from hand, Stand Down, or Relieve. Next Phase \u2192';
+    case 'main':return `Advantageous cards (${p?ruEffectiveA(p):0} slots), Numeral Skills, Area Cards. Next Phase \u2192`;
+    case 'standby':return 'Advantageous cards, Numeral Skills, Area Cards still usable. Next Phase \u2192';
+    case 'battle':return '\u2694 Declare Attack. You may use Safeguard/Retaliatory cards from hand now.';
+  }
+  return '';
+}
+// The bar's owner's hint, from the state.
+function ruBarOwnHint(o){
+  if(G.mode==='oppzonepick')return G._oppZoneHint||'Select a highlighted card.';
+  if(G._counterFrame)return 'Your counterattack is resolving.';
+  return ruTurnHint(o);
+}
+// Every other screen's hint: who the game is waiting for, and on what.
+function ruBarWaitHint(o){
+  const f=G._counterFrame;
+  if(G.mode==='oppzonepick')return sideNameLabel(o)+((f&&f.who===o&&f.stage!=='resolving')?' is selecting a counterattack.':' is choosing a card.');
+  if(f&&f.who===o)return sidePossessiveLabel(o)+' counterattack is resolving.';
+  // the turn seat's own moment
+  if(G._botSeats&&G._botSeats[o])return (window.RUBots&&RUBots.thinking&&RUBots.thinking()===o)?(sideNameLabel(o)+' is thinking\u2026'):(sidePossessiveLabel(o)+' turn.');   // a thinking bot takes its time
+  if(G._spectator)return 'Spectating \u2014 '+sidePossessiveLabel(o)+' turn.';
+  const me=ruLocalSeatId();
+  return (G.phase==='battle'&&me&&livingOpponentsOf(o).indexOf(me)!==-1)
+    ?(sidePossessiveLabel(o)+' Battle Phase \u2014 you will be prompted to react when attacked.')
+    :(sidePossessiveLabel(o)+' turn \u2014 waiting for '+sideNameLabel(o)+'.');
+}
+// The selection marks of the turn player's board mode (paint only), redrawn when the bar comes back to its owner:
+// a window in between (a counterattack's own picks) cleared them.
+function ruPaintModeMarks(w){
+  if(G.turn!==w)return;
+  if(G.mode==='atk')hlSel(w);
+  else if(G.mode==='addon'&&G.selAttacker){hlAddon(G.selAttacker.zone,w);hlTgt(w);}
+  else if(G.mode==='standdown')ruMarkStandDown(w);
+  else if(G.mode==='chiefpick'&&G._chiefFlankPick)ruMarkChiefFlank(w,G._chiefFlankPick.card);
+}
 function ruSyncTurnControls(){
   if(!ruIsOnline()||!G||!G.turn)return;
-  if(G._counterFrame&&G.mode==='oppzonepick'){
-    const mine=isLocalHumanSeat(ruModeOwner());
-    ['btn-adv','btn-end','btn-atk','btn-sd','btn-rv','btn-can'].forEach(function(id){const e=el(id);if(e)e.style.display=mine&&id==='btn-can'?'':'none';});
-    const hint=el('hint');if(hint)hint.textContent=mine?(G._counterFrame.stage==='attacker'?'Select your counterattacker.':'Select a counterattack target.'):(sideNameLabel(ruModeOwner())+' is selecting a counterattack.');
-    return;
-  }
-  if(ruLocalSeatActive(G.turn)&&!G.gameOver)return;   // this screen's own turn: its handlers manage the controls
-  ['btn-adv','btn-end','btn-atk','btn-sd','btn-rv','btn-can'].forEach(function(id){const e=el(id);if(e)e.style.display='none';});
+  const o=ruBarOwner(),me=ruLocalSeatId(),mine=!!o&&!!me&&o===me;
+  // the buttons: this screen's turn controls only on its own turn with no other window open; Cancel for any board
+  // mode of its own (an attacker choice, a card pick — a counterattack's included)
+  const own=mine&&G.turn===me&&!G._counterFrame,ph=G.phase;
+  const vis={'btn-adv':own&&ph!=='battle','btn-end':own,'btn-atk':own&&ph==='battle',
+    'btn-sd':own&&['promotion','rally','main','standby','battle'].indexOf(ph)!==-1,'btn-rv':own&&['rally','main','standby'].indexOf(ph)!==-1,
+    'btn-can':mine&&RU_CANCEL_MODES.indexOf(G.mode)!==-1};
+  RU_BAR_BTNS.forEach(function(id){const e=el(id);if(e)e.style.display=vis[id]?'':'none';});
+  // the hint
   const h=el('hint');if(!h)return;
-  if(G.gameOver){h.textContent='';return;}
-  // a thinking bot's turn: say when it is thinking (it takes its time: a strong tier can think for seconds)
-  if(G._botSeats&&G._botSeats[G.turn]){h.textContent=(window.RUBots&&RUBots.thinking&&RUBots.thinking()===G.turn)?(sideNameLabel(G.turn)+' is thinking\u2026'):(sidePossessiveLabel(G.turn)+' turn.');return;}
-  if(G._spectator){h.textContent='Spectating \u2014 '+sidePossessiveLabel(G.turn)+' turn.';return;}
-  const me=ruLocalSeatId();
-  h.textContent=(G.phase==='battle'&&me&&livingOpponentsOf(G.turn).indexOf(me)!==-1)
-    ?(sidePossessiveLabel(G.turn)+' Battle Phase \u2014 you will be prompted to react when attacked.')
-    :(sidePossessiveLabel(G.turn)+' turn \u2014 waiting for '+sideNameLabel(G.turn)+'.');
+  const key=ruBarKey(),before=h.textContent;
+  if(!o)h.textContent='';
+  else if(!mine)h.textContent=ruBarWaitHint(o);
+  else if(_ruHintKey!==key){h.textContent=ruBarOwnHint(o);ruPaintModeMarks(o);}
+  _ruHintKey=key;
+  if(h.textContent!==before&&window.renderPhaseRail)renderPhaseRail();   // the rail repeats the hint
 }
 window.ruSyncTurnControls=ruSyncTurnControls;
-function show(id){if(/^btn-/.test(id)&&!ruControlsAreMine())return;const e=el(id);if(e)e.style.display='';}
-function hide(id){if(/^btn-/.test(id)&&!ruControlsAreMine())return;const e=el(id);if(e)e.style.display='none';}
+function show(id){if(/^btn-/.test(id)&&!(RU_BAR_BTNS.indexOf(id)!==-1?ruBarWritable():ruControlsAreMine()))return;const e=el(id);if(e)e.style.display='';}
+function hide(id){if(/^btn-/.test(id)&&!(RU_BAR_BTNS.indexOf(id)!==-1?ruBarWritable():ruControlsAreMine()))return;const e=el(id);if(e)e.style.display='none';}
 
 
 // ═══ CARD PICKER ═══
@@ -7773,15 +7863,15 @@ function execStepBase(step){
       const filt=step.filter||(c=>!!c);
       // Which opponent's card is picked determines which side the rest of the skill acts on
       // (ctx._targetOppSide), so a control/negate/target skill can hit EITHER opponent in 1v1v1.
-      G._oppZoneCb=(zone,tcard,owner)=>{ctx.oppTargetZone=zone;ctx.oppTargetCard=tcard;if(owner)ctx._targetOppSide=owner;G._oppZoneCb=null;G._oppZoneFilter=null;clearHL();hide('btn-can');setHint('');renderAll();runStep();};
-      G._oppZoneFilter=filt;G.mode='oppzonepick';clearHL();
+      G._oppZoneCb=(zone,tcard,owner)=>{ctx.oppTargetZone=zone;ctx.oppTargetCard=tcard;if(owner)ctx._targetOppSide=owner;G._oppZoneCb=null;G._oppZoneFilter=null;G._oppZoneHint=null;clearHL();hide('btn-can');setHint('');renderAll();runStep();};
+      G._oppZoneFilter=filt;G._oppZoneHint=(step.label||'Select opponent card')+' — click highlighted zone';G.mode='oppzonepick';clearHL();
       livingOpponentsOf(who).forEach(function(os){
         const o=G[os];if(!o)return;const pre=(window.sideMeta?sideMeta(os).zonePrefix:null)||'ai';
         if(o.rankZone&&filt(o.rankZone)&&el(pre+'-rz'))el(pre+'-rz').classList.add('ht');
         if(o.leftFlank&&filt(o.leftFlank)&&el(pre+'-lf'))el(pre+'-lf').classList.add('ht');
         if(o.rightFlank&&filt(o.rightFlank)&&el(pre+'-rf'))el(pre+'-rf').classList.add('ht');
       });
-      setHint((step.label||'Select opponent card')+' — click highlighted zone');show('btn-can');break;}
+      setHint(G._oppZoneHint);show('btn-can');break;}
     case 'verify_np':{
       const srcs=step.sources||['handPicks','bankPicks'];
       const total=srcs.reduce((s,src)=>s+(ctx[src]||[]).reduce((t,c)=>t+((c.currentNP ?? c.numeral)||0),0),0);
@@ -25680,12 +25770,12 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
     living().forEach(function(s2){ ZONES.forEach(function(z){ var c=zc(G[s2],z); if(c&&legal(s2,z,c))cands.push({s:s2,z:z,c:c}); }); });
     if(!cands.length){ cb(null); return; }
     if(!isHumanSeat(w)){ var x=cands.find(function(e){ return !ruSameTeam(e.s,w); })||cands[0]; cb(x.s,x.z,x.c); return; }
-    G._oppZoneAnySide=true; G._oppZoneZones=ZONES; G._oppZoneOwner=w; G._oppZoneNoneOk=true;
+    G._oppZoneAnySide=true; G._oppZoneZones=ZONES; G._oppZoneOwner=w; G._oppZoneNoneOk=true; G._oppZoneHint=hint+' — click a highlighted card.';
     G._oppZoneFilter=function(c,owner,zone){ return legal(owner,zone,c); };
-    G._oppZoneCb=function(zone,card,owner){ G._oppZoneCb=null; G._oppZoneFilter=null; G._oppZoneAnySide=null; G._oppZoneZones=null; G._oppZoneOwner=null; G._oppZoneNoneOk=null; clearHL(); hide('btn-can'); setHint(''); cb(owner||null,zone,card); };
+    G._oppZoneCb=function(zone,card,owner){ G._oppZoneCb=null; G._oppZoneFilter=null; G._oppZoneAnySide=null; G._oppZoneZones=null; G._oppZoneOwner=null; G._oppZoneNoneOk=null; G._oppZoneHint=null; clearHL(); hide('btn-can'); setHint(''); cb(owner||null,zone,card); };
     G.mode='oppzonepick'; renderAll(); clearHL();
     cands.forEach(function(e){ var el2=document.getElementById(window.zId(e.s,e.z)); if(el2)el2.classList.add(highlight||'ht'); });
-    setHint(hint+' — click a highlighted card.'); show('btn-can');
+    setHint(G._oppZoneHint); show('btn-can');
   }
   // a card an effect may choose to remove (one that cannot be removed is not a choice)
   function removable(seat,zone,c){ return !window.ruUnremovable(c,seat,zone,true); }
