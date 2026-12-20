@@ -7219,10 +7219,11 @@ function showCardModal(card,handIdx,extraBtns){
 function viewZone(who,zone){
   if(isLocalHumanSeat(who)&&zone==='discard'&&G&&G[who]){
     const side=G[who];
-    const h=side.discard.find(c=>c&&c.name==='Halcyon Highlands');
-    if(h){
-      openModal('Your Drop', '<p>'+side.discard.length+' card(s).</p><p><strong>Halcyon Highlands</strong> can be sent from Drop to Deadzone by its profile text.</p>', [
-        {label:'Send Halcyon Highlands to Deadzone',cls:'mb-skill',fn:()=>{closeModal();window.activateAreaFromDrop(who,h);}},
+    // an Area Card whose own text lets it go from the Drop to the Deadzone, when the rule allows it now (ruAreaDropBlock)
+    const hs=side.discard.filter(c=>c&&c.type==='area'&&window.ruAreaDropBlock&&!window.ruAreaDropBlock(who,c));
+    if(hs.length){
+      openModal('Your Drop', '<p>'+side.discard.length+' card(s).</p><p>'+hs.map(h=>'<strong>'+h.name+'</strong>').join(', ')+' can be sent from Drop to Deadzone by its card text.</p>', [
+        ...hs.map(h=>({label:'Send '+h.name+' to Deadzone',cls:'mb-skill',fn:()=>{closeModal();window.activateAreaFromDrop(who,h);}})),
         {label:'View Full Drop',fn:()=>{closeModal();viewZoneL3(who,zone);}},
         {label:'Close',fn:()=>closeModal()}
       ]);
@@ -14525,8 +14526,26 @@ function useRetL2(idx,card){
     pool.slice(0,count).forEach(c=>{arrRem(p.deadzone,c);p.cas=Math.max(-7,(p.cas||0)-1);out.push(c);if(to==='hand')p.hand.push(c);else if(to==='deck')p.deck.push(c);else if(to==='discard'&&c&&c.type==='numeral'&&(c.rank||0)>=3){window.RUr3DeadToDiscard(p,c);}else ruDrop(p,c);});
     return out;
   }
+  // May `w` send Area Card `card` from its Drop to its Deadzone now? null when it may, else why not. Only when the card's
+  // own printed text says so ("… this card from your Drop to your Deadzone …") — read from the card, no card named here —
+  // and then as when it is sent from the hand: its owner's Main or Standby Phase, its entry condition met. Every way in
+  // asks this: the areaDrop input (activateAreaFromDrop), the Drop view's button, the bots' move list.
+  const DROP_ENTRY=/\bthis card\b[^.]*\bfrom (your |the )?Drop\b[^.]*\b(in)?to (your |the )?Deadzone\b/i;
+  function ruAreaDropBlock(w,card){
+    const p=pside(w);
+    if(!p||!card||card.type!=='area'||(p.discard||[]).indexOf(card)===-1)return 'that Area Card is not in your Drop';
+    const text=String(card.effectText||(typeof AREA_TEXT!=='undefined'&&AREA_TEXT[card.class])||'');
+    if(!DROP_ENTRY.test(text))return 'its card text does not let it go from the Drop to the Deadzone';
+    if(G.turn!==w||(G.phase!=='main'&&G.phase!=='standby'))return 'an Area Card is sent to the Deadzone in your own Main or Standby Phase';
+    const d=typeof ADEFS!=='undefined'&&ADEFS[card.name];
+    if(d&&d.canEnter&&!d.canEnter(w))return d.enterText||'its condition to be sent to the Deadzone is not met';
+    return null;
+  }
+  window.ruAreaDropBlock=ruAreaDropBlock;
   function activateAreaFromDrop(w,card){
     const p=pside(w);if(!p||!card)return;
+    const why=ruAreaDropBlock(w,card);
+    if(why){logSafe(card.name+': '+why+'.','dmg');return;}
     arrRem(p.discard,card);
     p.deadzone.push(card);p.cas=(p.cas||0)+1;
     p.areaTimers=p.areaTimers||{};p.areaTimers[card.name]=(G._turnNo||0);

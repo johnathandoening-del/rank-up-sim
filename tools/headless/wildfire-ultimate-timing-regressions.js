@@ -219,4 +219,43 @@ for (const [owner, opp] of [['ai', 'player'], ['player', 'ai']]) {
   assert.deepEqual(t.eng.errors, [], 'no engine errors (skills)');
 }
 
-console.log('PASS Wildfire Ultimate: own turn only (every phase, window + input, 1v1 and 1v1v1), never after a declared attack (resolved or Cease-stopped; bot moves + input), works before an attack in Main/Battle and locks attacks after; generic for every attack-forfeiting Area effect; off-turn Area effects still offered; attack-price Numeral skills (per skill) refused after an attack');
+// 9. An Area Card goes from the Drop to the Deadzone (paying its M) only when its own text says so — the areaDrop input
+//    used to move ANY Area Card and pay its M again (Dark Domain: +8 MP each time it reached the Drop), and the bots were
+//    offered it for every Area Card in their Drop. Only Halcyon Highlands' text says it (user, 2026-12-20: it keeps
+//    the ability its Drop view always offered, now written on the card).
+{
+  const t = setup({ cls0: 'shadow', cls1: 'light' });
+  const state = (w, id) => t.run(`JSON.stringify([G['${w}'].mp, G['${w}'].cas, G['${w}'].discard.some(function(c){ return c.id === '${id}'; }), G['${w}'].deadzone.some(function(c){ return c.id === '${id}'; })])`);
+  for (const owner of ['player', 'ai']) {
+    place(t, owner, owner, 'main');
+    const classes = t.run(`JSON.stringify(Object.keys(CM).filter(function(k){ return CM[k].areaName; }))`);
+    const fromDrop = JSON.parse(classes).filter((cls) => t.run(`(function(){ var a = mkArea('${cls}'); a.id = 'drop-area'; G['${owner}'].discard = [a]; return !ruAreaDropBlock('${owner}', a); })()`));
+    assert.deepEqual(fromDrop, ['restorative'], 'only Halcyon Highlands\' own text lets it go from the Drop to the Deadzone');
+    for (const cls of JSON.parse(classes).filter((c) => c !== 'restorative')) {
+      t.run(`(function(){ var a = mkArea('${cls}'); a.id = 'drop-area'; G['${owner}'].discard = [a]; })()`);
+      assert.match(t.run(`ruAreaDropBlock('${owner}', G['${owner}'].discard[0])`) || '', /card text/, `${cls}: its text does not send it from the Drop`);
+      assert.equal(t.run(`__M.candidates('${owner}').some(function(a){ return a.t === 'areaDrop'; })`), false, `${cls}: the bots are not offered areaDrop`);
+      const before = state(owner, 'drop-area');
+      t.m.apply({ t: 'areaDrop', id: 'drop-area', s: owner });
+      assert.equal(state(owner, 'drop-area'), before, `${owner} ${cls}: the areaDrop input is refused (no move, no M)`);
+    }
+    // Halcyon Highlands, whose text says so: own Main/Standby only, its M (+9) paid once
+    t.run(`(function(){ var a = mkArea('restorative'); a.id = 'drop-ok'; G['${owner}'].discard = [a]; })()`);
+    t.run(`G.phase = 'battle';`);
+    let before = state(owner, 'drop-ok'); t.m.apply({ t: 'areaDrop', id: 'drop-ok', s: owner });
+    assert.equal(state(owner, 'drop-ok'), before, `${owner}: refused outside Main/Standby`);
+    t.run(`G.phase = 'main'; G.turn = '${owner === 'player' ? 'ai' : 'player'}';`);
+    before = state(owner, 'drop-ok'); t.m.apply({ t: 'areaDrop', id: 'drop-ok', s: owner });
+    assert.equal(state(owner, 'drop-ok'), before, `${owner}: refused on another player's turn`);
+    t.run(`G.turn = '${owner}';`);
+    assert.equal(t.run(`__M.candidates('${owner}').some(function(a){ return a.t === 'areaDrop' && a.id === 'drop-ok'; })`), true, `${owner}: offered to the bots when its text allows it`);
+    const mp0 = t.run(`G['${owner}'].mp`), cas0 = t.run(`G['${owner}'].cas`);
+    t.m.apply({ t: 'areaDrop', id: 'drop-ok', s: owner }); settle(t);
+    assert.equal(state(owner, 'drop-ok'), JSON.stringify([mp0 + 9, cas0 + 1, false, true]), `${owner}: allowed in its owner's Main Phase, M paid once`);
+    t.m.apply({ t: 'areaDrop', id: 'drop-ok', s: owner });
+    assert.equal(t.run(`G['${owner}'].mp`), mp0 + 9, `${owner}: not again once it left the Drop`);
+  }
+  assert.deepEqual(t.eng.errors, [], 'no engine errors (Drop to Deadzone)');
+}
+
+console.log('PASS Wildfire Ultimate: own turn only (every phase, window + input, 1v1 and 1v1v1), never after a declared attack (resolved or Cease-stopped; bot moves + input), works before an attack in Main/Battle and locks attacks after; generic for every attack-forfeiting Area effect; off-turn Area effects still offered; attack-price Numeral skills (per skill) refused after an attack; Area Cards leave the Drop for the Deadzone only by their own text');

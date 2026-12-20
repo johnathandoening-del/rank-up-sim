@@ -124,7 +124,7 @@ var MOVES_CODE = `
     var mate = (G.twoVtwo === 'tag' && window.ruPartnerOf) ? ruPartnerOf(seat) : null;
     if (mate && G[mate]) ['rank','left-flank','right-flank','rear-flank','delta'].forEach(function(z){ var c = zoneCard(G[mate], z); if (c && typeof SDEFS !== 'undefined' && SDEFS[c.name] && window.ruCanUsePartnerSkill && ruCanUsePartnerSkill(seat, mate, z)) out.push({ t:'startSkill', source:z, id:c.id, s:seat }); });
     (p.bank||[]).forEach(function(c){ if (typeof SDEFS !== 'undefined' && SDEFS[c.name]) out.push({ t:'startSkill', source:'bank', id:c.id, s:seat }); });
-    (p.discard||[]).forEach(function(c){ if (typeof SDEFS !== 'undefined' && SDEFS[c.name]) out.push({ t:'startSkill', source:'discard', id:c.id, s:seat }); if (c.type === 'area') out.push({ t:'areaDrop', id:c.id, s:seat }); if (c.name === 'Restorative 3') out.push({ t:'rest3', id:c.id, s:seat }); });
+    (p.discard||[]).forEach(function(c){ if (typeof SDEFS !== 'undefined' && SDEFS[c.name]) out.push({ t:'startSkill', source:'discard', id:c.id, s:seat }); if (c.type === 'area' && window.ruAreaDropBlock && !window.ruAreaDropBlock(seat, c)) out.push({ t:'areaDrop', id:c.id, s:seat }); if (c.name === 'Restorative 3') out.push({ t:'rest3', id:c.id, s:seat }); });
     (p.deadzone||[]).forEach(function(c){
       if (typeof SDEFS !== 'undefined' && SDEFS[c.name]) out.push({ t:'startSkill', source:'deadzone', id:c.id, s:seat });
       if (c.type === 'area' && typeof ADEFS !== 'undefined' && ADEFS[c.name] && window.ruCanUseArea(seat,c)) (ADEFS[c.name].effects||[]).forEach(function(e, i){ out.push({ t:'areaFx', id:c.id, i:i, s:seat }); });
