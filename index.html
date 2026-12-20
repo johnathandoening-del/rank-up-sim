@@ -7614,8 +7614,10 @@ function startSkill(who,fieldZone,card,idx){
 }
 window.startSkill=startSkill;
 function _openMultiSkill(who,fieldZone,card,def){
-  const skills=['skill1','skill2','skill3'].map(k=>def[k]&&Object.assign({key:k},def[k])).filter(Boolean);
+  const skills=['skill1','skill2','skill3'].map(k=>def[k]&&Object.assign({key:k,n:Number(k.slice(5))},def[k])).filter(Boolean);
   if(!skills.length)return;
+  // each skill of the card answers the skill rules for itself (e.g. one whose price is the turn's attacks, after an attack)
+  const lockedFor=(s)=>window.ruSkillLocked?window.ruSkillLocked(who,card,s.n):null;
   const useSkill=(s)=>{
     card.usedSkill=true;const sv=(s.sVal===99||s.sVal===undefined)?0:s.sVal;if(sv){G[who].mp+=sv;log(`${card.name}: ${sv>0?'+':''}${sv} MP.`,sv>0?'heal':'dmg');}
     SF={who,fieldZone,card,def:{phases:def.phases,steps:s.steps},stepIdx:0,ctx:{handPicks:[],bankPicks:[],deadPicks:[],discPicks:[],deckPicks:[],milledCards:[],randomBankCard:null,oppTargetZone:null,oppTargetCard:null}};runStep();
@@ -7623,7 +7625,7 @@ function _openMultiSkill(who,fieldZone,card,def){
   // A bot-controlled "player" side (AI vs AI Watch mode) has no human to click this
   // confirmation — auto-pick the first legal skill instead of hanging the match.
   if(ruBotControlledSeat(who)){
-    const legal=skills.find(s=>!s.check||s.check(who));
+    const legal=skills.find(s=>!lockedFor(s)&&(!s.check||s.check(who)));
     if(legal)useSkill(legal);
     return;
   }
@@ -7631,6 +7633,7 @@ function _openMultiSkill(who,fieldZone,card,def){
   skills.forEach(s=>{body+=`<div class="cdt" style="margin:.4rem 0;padding:.4rem;border:1px solid rgba(201,168,76,.3);border-radius:4px;"><strong>${s.label}</strong><br><span style="font-size:.72rem;color:var(--text-dim)">Cost: ${s.cost}</span></div>`;});
   body+=`</div>`;
   const btns=skills.map(s=>({label:`Use: ${s.label}`,cls:'mb-skill',fn:()=>{
+    {const _why=lockedFor(s);if(_why){ruNotice(who,`${card.name}: ${_why}.`,'dmg');return;}}
     const ok=!s.check||s.check(who);
     if(!ok){log('Skill requirements not met.','dmg');return;}
     {const _why=window.ruCostUnpayable&&window.ruCostUnpayable(who,card,s.steps);if(_why){log(`${card.name}: its cost cannot be paid (${_why}).`,'dmg');return;}}
@@ -9605,11 +9608,13 @@ function deadzoneClick(who){
   const p=G[who];const areas=p.deadzone.filter(c=>c.type==='area'&&ADEFS[c.name]&&ruCanUseArea(who,c));
   if(!areas.length){viewZone(who,'deadzone');return;}
   let body=`<p style="font-size:.78rem;color:var(--text-dim);margin-bottom:.5rem;">${p.deadzone.length} card(s) in your Deadzone. Area cards here keep their passive and may use ongoing effects.</p>`;const btns=[];
-  areas.forEach(card=>{const def=ADEFS[card.name];body+=`<div style="border:1px solid rgba(180,100,200,.4);border-radius:6px;padding:.5rem;margin-bottom:.4rem;"><div class="cdn" style="font-size:.82rem;">${card.name}</div><div style="font-size:.7rem;color:var(--text-dim);"><strong>Passive:</strong> ${def.passive||''}</div></div>`;(def.effects||[]).forEach((e,i)=>{const ok=!e.check||e.check(who);
+  areas.forEach(card=>{const def=ADEFS[card.name];body+=`<div style="border:1px solid rgba(180,100,200,.4);border-radius:6px;padding:.5rem;margin-bottom:.4rem;"><div class="cdn" style="font-size:.82rem;">${card.name}</div><div style="font-size:.7rem;color:var(--text-dim);"><strong>Passive:</strong> ${def.passive||''}</div></div>`;(def.effects||[]).forEach((e,i)=>{const why=ruAreaEffectBlock(who,e),ok=!why;
     // Seven Heaven's first 3 effects share one "once per turn" pick -- a bare ✕ reads as broken,
     // so spell out that another Seven Heaven option was already chosen this turn.
     const sharedHint=(!ok&&card.name==='Seven Heaven'&&/^(Gain 2 MP per Numeral 7|Players without a Numeral 7 lose 2 MP)$/.test(e.label))?' (already chose a Seven Heaven option this turn)':'';
-    btns.push({label:`${card.name}: ${e.label}${ok?'':' ✕'+sharedHint}`,cls:'mb-skill',fn:()=>{window.runDeadzoneAreaEffect&&window.runDeadzoneAreaEffect(who,card.id,i);}});});});
+    // an attack-forfeiting effect says why it is closed (own turn only / not after an attack)
+    const timingHint=(!ok&&e.forfeitsAttack&&why!=='effect conditions are not met')?' ('+ruPOV(who,why)+')':'';
+    btns.push({label:`${card.name}: ${e.label}${ok?'':' ✕'+(sharedHint||timingHint)}`,cls:'mb-skill',fn:()=>{window.runDeadzoneAreaEffect&&window.runDeadzoneAreaEffect(who,card.id,i);}});});});
   btns.push({label:'View full Deadzone',fn:()=>{closeModal();viewZone(who,'deadzone');}});btns.push({label:'Close',fn:()=>closeModal()});openModal('Your Deadzone — Area Effects',body,btns);ruTagViewModal();
 }
 function ruCanUseArea(who,card){
@@ -9618,6 +9623,25 @@ function ruCanUseArea(who,card){
   return card._ownerSeat===who;
 }
 window.ruCanUseArea=ruCanUseArea;
+// May seat `who` use Area effect `e` right now? null when it may; otherwise why not ({you}/{your} for logAs / ruPOV).
+// The one rule for every way an Area effect is reached — the Deadzone menu and its areaFx input, the opponent-turn
+// Area window, the bots — read from the game state, so every screen and every bot agrees.
+// An effect whose price is "you cannot attack the turn you use this" (forfeitsAttack on the effect) is a move of its
+// owner's OWN turn: the price means nothing on another player's turn (user ruling 2026-12-20, Wildfire's Ultimate).
+// It also cannot follow an attack: once its owner has declared an attack this turn (ruDeclaredAttackThisTurn — every
+// attack path records it, a Cease-stopped one included) it is gone for the turn; and once used, the effect itself
+// locks the turn's attacks (G._noAttack), so attacking and using it never happen in the same turn.
+function ruAreaEffectBlock(who,e){
+  if(!G||!G[who]||!e)return 'that Area effect is no longer available';
+  if(e.forfeitsAttack){
+    if(G.turn!==who)return 'only during {your} own turn ({you} cannot attack the turn {you} use it)';
+    if(window.ruDeclaredAttackThisTurn&&window.ruDeclaredAttackThisTurn(who))return '{you} already attacked this turn ({you} cannot attack the turn {you} use it)';
+  }
+  let ok=false;try{ok=!e.check||!!e.check(who);}catch(_){ok=false;}
+  return ok?null:'effect conditions are not met';
+}
+function ruAreaEffectReady(who,e){return !ruAreaEffectBlock(who,e);}
+window.ruAreaEffectBlock=ruAreaEffectBlock;window.ruAreaEffectReady=ruAreaEffectReady;
 function runDeadzoneAreaEffect(who,cardId,effectIdx){
   const p=G&&G[who];if(!p)return;
   const card=(p.deadzone||[]).find(c=>c&&c.id===cardId);
@@ -9625,8 +9649,8 @@ function runDeadzoneAreaEffect(who,cardId,effectIdx){
   const e=def&&def.effects&&def.effects[effectIdx];
   if(!card||!e){log('That Area effect is no longer available.','dmg');return;}
   if(!ruCanUseArea(who,card)){log('Only the owner of this Area Card may activate its effects.','dmg');return;}
-  const ok=!e.check||e.check(who);
-  if(!ok){log(`${card.name}: effect conditions are not met.`,'dmg');return;}
+  const why=ruAreaEffectBlock(who,e);
+  if(why){logAs(who,`${card.name}: ${e.label} — ${why}.`,'dmg');return;}
   closeModal();
   log(`${card.name}: activating ${e.label}. Cost: ${e.cost}`,'info');
   try{window.ruAreaFX&&window.ruAreaFX(who,card.class,card);}catch(_){}
@@ -9649,7 +9673,7 @@ function activateAreaEffect(who,card,handIdx){
   if(def.effects&&def.effects.length){
     body+='<p style="font-size:.8rem;margin:.5rem 0 .3rem;">Choose an effect to activate:</p>';
     def.effects.forEach((eff,i)=>{
-      const available=!eff.check||eff.check(who);
+      const available=ruAreaEffectReady(who,eff);
       body+=`<div style="padding:.35rem .5rem;border:1px solid ${available?'rgba(180,100,200,.5)':'rgba(255,255,255,.1)'};border-radius:4px;margin-bottom:.3rem;opacity:${available?1:.5};">
         <strong style="font-size:.78rem;">${eff.label}</strong><br>
         <span style="font-size:.72rem;color:var(--text-dim);">Cost: ${eff.cost}</span>
@@ -9659,7 +9683,7 @@ function activateAreaEffect(who,card,handIdx){
   const btns=[];
   if(def.effects){
     def.effects.forEach((eff,i)=>{
-      const available=!eff.check||eff.check(who);
+      const available=ruAreaEffectReady(who,eff);
       btns.push({label:eff.label,cls:'mb-skill',fn:()=>{
         if(!available){log(`${card.name} effect not available (check conditions).`,'dmg');return;}
         closeModal();
@@ -11215,10 +11239,12 @@ ADEFS['Seven Heaven']={
   function activateAreaToDeadzone(w,handIdx,card){const p=G[w];if(handIdx!=null&&p.hand[handIdx]===card)p.hand.splice(handIdx,1);else removeFromZoneOrArray(p,card);p.deadzone.push(card);p.cas=(p.cas||0)+1;if(!p.areaTimers)p.areaTimers={};p.areaTimers[card.name]=(G._turnNo||0);let mg=card.M||0;if(card.name==='The Lowlands'){(G.sideOrder||['player','ai']).forEach(s=>{if(G[s])G[s].mp+=mg;});log(`The Lowlands enters the Deadzone: all players ${mg>=0?'+':''}${mg} MP.`,'dmg');}else{p.mp+=mg;log(`${sideVerbLabel(w,'send')} ${card.name} to the Deadzone. ${mg>=0?'+':''}${mg} MP.`,mg>=0?'heal':'dmg');}if(card.name==='Dreadnaught Airship'){allField().forEach(c=>{c.currentNP=0;c._areaZeroNP=true;});log('Dreadnaught Airship: all Numerals on all Battlefields lose all NP until end of this turn.','dmg');}if(card.name==='Morbid Cemetery'){p.cas=Math.max(-7,(p.cas||0)-1);log('Morbid Cemetery does not count toward Casualty Count.','heal');const ph=p.deadzone.filter(c=>c.class==='phantom'&&c.type==='numeral').slice(0,3);ph.forEach(c=>{const i=p.deadzone.indexOf(c);if(i!==-1){p.deadzone.splice(i,1);p.cas=Math.max(-7,(p.cas||0)-1);p.deck.push(c);}});if(ph.length)log(`Morbid Cemetery on-send: returned ${ph.length} Phantom Numeral(s) from Deadzone to Deck.`,'heal');}checkWin();renderAll();}
   window.activateAreaToDeadzone=activateAreaToDeadzone;
 
+  // forfeitsAttack on an effect: its price is "you cannot attack the turn you use this" — an own-turn move that cannot
+  // follow an attack (the rule: ruAreaEffectBlock); the effect itself locks the turn's attacks when it resolves.
   const areaDefsFixed={
     'Shining Justice':{passive:'While in your Deadzone, all Light, Restorative, and Astute Numerals gain 1 NP. Up to 3 times per War, you may negate a Malevolent Numeral skill by dropping 2 cards from hand.',effects:[
       {label:'Arm Malevolent Skill Negation (3×/war)',cost:'Drop 2 cards from hand.',check(w){return (G[w]._sjCounterUsed||0)<3&&G[w].hand.length>=2;},fn(w,p,o){chooseHandForCost(w,'Shining Justice — Drop 2 cards to arm Malevolent skill negation.',2,()=>{G[w]._sjCounterUsed=(G[w]._sjCounterUsed||0)+1;G._sjNegateNext=oppOf(w);log('Shining Justice: next Malevolent Numeral skill used by that opponent this turn is negated.','heal');renderAll();});}},
-      {label:'Ultimate: Opponents cannot attack for 3 turns',cost:'Send hand to Deadzone (minimum 2).',check(w){return G[w].hand.length>=2&&!G[w]._sjUltUsed;},fn(w,p,o){sendHandToDeadzone(w,2);G[w]._sjUltUsed=true;(window.oppList?window.oppList(w):[oppOf(w)]).forEach(oId=>setNoAttack(oId,3));G._noAttack=G._noAttack||{};G._noAttack[w]=true;G._noSkills=G._noSkills||{};G._noSkills[w]=true;logAs(w,'Shining Justice Ultimate: opponents cannot attack for their next 3 turns. {You} cannot attack or use Numeral skills this turn.','imp');checkWin();renderAll();}}
+      {label:'Ultimate: Opponents cannot attack for 3 turns',cost:'Send hand to Deadzone (minimum 2). You cannot attack or use Numeral skills this turn.',forfeitsAttack:true,check(w){return G[w].hand.length>=2&&!G[w]._sjUltUsed;},fn(w,p,o){sendHandToDeadzone(w,2);G[w]._sjUltUsed=true;(window.oppList?window.oppList(w):[oppOf(w)]).forEach(oId=>setNoAttack(oId,3));G._noAttack=G._noAttack||{};G._noAttack[w]=true;G._noSkills=G._noSkills||{};G._noSkills[w]=true;logAs(w,'Shining Justice Ultimate: opponents cannot attack for their next 3 turns. {You} cannot attack or use Numeral skills this turn.','imp');checkWin();renderAll();}}
     ]},
     'Wildfire':{passive:'After 3 turns in your Deadzone, during your opponent’s Main Phase all players lose MP equal to their own Battlefield RP total.',effects:[
       // The card: "If a Blizzard-class Numeral's skill would make you unable to attack during your turn, drop a card from
@@ -11231,7 +11257,7 @@ ADEFS['Seven Heaven']={
           if(fr.length<2){if(fr[0])thaw(fr[0]);return;}
           ruOwnedPicker(w,'Wildfire — choose the frozen Numeral to free.',fr,1,1,false,(picks)=>{if(picks&&picks[0])thaw(picks[0]);});
         });}},
-      {label:'Ultimate: Incinerate field',cost:'Drop hand (minimum 3).',check(w){return G[w].hand.length>=3&&!G[w]._wfUltUsed;},fn(w,p,o){dropHand(w,3);G[w]._wfUltUsed=true;window.oppList(w).forEach(function(oId){['rank','left','right','rear','delta'].forEach(function(z){moveZoneToDead(oId,z);});});ruOncePerTeam(G.sideOrder||['player','ai']).forEach(s=>{if(G[s])ruLoseMP(G[s],10);});G._noAttack=G._noAttack||{};G._noAttack[w]=true;logAs(w,`Wildfire Ultimate: {opp's} Rank/Flanks/Δ sent to Deadzone; all players lose 10 MP. {You} cannot attack this turn.`,'imp');checkWin();renderAll();}}
+      {label:'Ultimate: Incinerate field',cost:'Drop hand (minimum 3). You cannot attack this turn.',forfeitsAttack:true,check(w){return G[w].hand.length>=3&&!G[w]._wfUltUsed;},fn(w,p,o){dropHand(w,3);G[w]._wfUltUsed=true;window.oppList(w).forEach(function(oId){['rank','left','right','rear','delta'].forEach(function(z){moveZoneToDead(oId,z);});});ruOncePerTeam(G.sideOrder||['player','ai']).forEach(s=>{if(G[s])ruLoseMP(G[s],10);});G._noAttack=G._noAttack||{};G._noAttack[w]=true;logAs(w,`Wildfire Ultimate: {opp's} Rank/Flanks/Δ sent to Deadzone; all players lose 10 MP. {You} cannot attack this turn.`,'imp');checkWin();renderAll();}}
     ]},
     'Frozen Tundra':{passive:'While in Deadzone, all Blizzard and W-class Numerals gain 1 NP; all Inferno Numerals lose 1 NP.',effects:[
       {label:'Negate next opponent attack',cost:'If you control 2+ Blizzard Numerals, drop 1 Blizzard Numeral from hand.',check(w){return field(w).filter(c=>c.class==='blizzard').length>=2&&G[w].hand.some(c=>c.class==='blizzard'&&c.type==='numeral');},fn(w,p,o){ruOwnedPicker(w,'Frozen Tundra — Drop 1 Blizzard Numeral.',p.hand.filter(c=>c.class==='blizzard'&&c.type==='numeral'),1,1,false,(picks)=>{picks.forEach(c=>{const i=p.hand.indexOf(c);if(i!==-1)p.hand.splice(i,1);ruDrop(p,c);});G._ftNegateNextAttack=oppOf(w);log('Frozen Tundra: the next opponent attack is negated. If it is Inferno, that player cannot attack on their next turn.','heal');renderAll();});}}
@@ -11246,7 +11272,7 @@ ADEFS['Seven Heaven']={
     ]},
     'Drawbridge':{passive:'Opponent adding cards to hand outside Draw Phase drops top Deck for each card. Once per turn, a 7+ hand makes all players Drop and redraw equal size.',effects:[
       {label:'Drop card → opponent drops Deck equal to Rank',cost:'Drop 1 card from hand or Battlefield.',check(w){return G[w].hand.length>0||field(w).length>0;},fn(w,p,o){const pool=[...p.hand,...field(w)];if(autoAreaSide(w)){const c=pool[0];if(p.hand.includes(c)){p.hand.splice(p.hand.indexOf(c),1);ruDrop(p,c);}else{removeFromZoneOrArray(p,c);ruDrop(p,c);}millTop(oppOf(w),cardRank(c));log(`Drawbridge: dropped ${c.name}; opponent drops ${cardRank(c)} from Deck.`,'dmg');renderAll();return;}ruOwnedPicker(w,'Drawbridge — Drop 1 card from hand or Battlefield.',pool,1,1,false,(picks)=>{const c=picks[0];if(p.hand.includes(c)){p.hand.splice(p.hand.indexOf(c),1);ruDrop(p,c);}else{removeFromZoneOrArray(p,c);ruDrop(p,c);}millTop(oppOf(w),cardRank(c));log(`Drawbridge: dropped ${c.name}; opponent drops ${cardRank(c)} from Deck.`,'dmg');renderAll();});}},
-      {label:'Pay 3 MP → all draw 2, opponent recovers 1 from Deadzone',cost:'Pay 3 MP. You cannot attack this turn.',check(w){return G[w].mp>=3;},fn(w,p,o){p.mp-=3;(G.sideOrder||['player','ai']).forEach(function(s){if(G[s])draw(s,2);});G._noAttack=G._noAttack||{};G._noAttack[w]=true;(function seq(list,i){if(i>=list.length){logAs(w,'Drawbridge: all players draw 2; each other player recovers 1 from Deadzone if able. {You} cannot attack this turn.','info');checkWin();renderAll();return;}chooseDeadToHand(list[i],ruPOV(list[i],'Drawbridge — {You} {add|adds} 1 card from Deadzone to hand.'),1,function(){seq(list,i+1);});})(window.oppList(w),0);}}
+      {label:'Pay 3 MP → all draw 2, opponent recovers 1 from Deadzone',cost:'Pay 3 MP. You cannot attack this turn.',forfeitsAttack:true,check(w){return G[w].mp>=3;},fn(w,p,o){p.mp-=3;(G.sideOrder||['player','ai']).forEach(function(s){if(G[s])draw(s,2);});G._noAttack=G._noAttack||{};G._noAttack[w]=true;(function seq(list,i){if(i>=list.length){logAs(w,'Drawbridge: all players draw 2; each other player recovers 1 from Deadzone if able. {You} cannot attack this turn.','info');checkWin();renderAll();return;}chooseDeadToHand(list[i],ruPOV(list[i],'Drawbridge — {You} {add|adds} 1 card from Deadzone to hand.'),1,function(){seq(list,i+1);});})(window.oppList(w),0);}}
     ]},
     'The Lowlands':{passive:'Cannot be removed. Alternative wins are negated; only combined Morale+Casualty victory or surrender wins. Deck-out shuffles Drop into Deck.',effects:[
       {label:'Ultimate: all other Numerals become negative',cost:'Send hand to Deadzone (minimum 4).',check(w){return G[w].hand.length>=4&&!G[w]._tlUltUsed;},fn(w,p,o){sendHandToDeadzone(w,4);G[w]._tlUltUsed=true;window.oppList(w).forEach(function(oId){field(oId).forEach(function(c){c.currentNP=-Math.abs(np(c));});});log('The Lowlands Ultimate: all other players’ Numerals switch to negative values until end of turn.','imp');checkWin();renderAll();}}
@@ -11280,7 +11306,7 @@ ADEFS['Seven Heaven']={
     ]},
     'Morbid Cemetery':{passive:'Does not count toward Casualty Count. Phantom/Shadow Numerals gain 1 NP; Restorative/Light Numerals lose 1 NP.',effects:[
       {label:'Return a Phantom sent by Retaliatory/skill',cost:'Once per turn: a Phantom you control was sent to Deadzone by Retaliatory or opposing skill; drop top Deck.',check(w){return G[w]._phantomToDZByEffect&&G[w].deck.length>0&&canUseAreaTurn(w,'Morbid Return',1);},fn(w,p,o){millTop(w,1);markAreaTurn(w,'Morbid Return');const c=G[w]._phantomToDZByEffect;G[w]._phantomToDZByEffect=null;removeFromZoneOrArray(p,c);if(!p.leftFlank)p.leftFlank=c;else if(!p.rightFlank)p.rightFlank=c;else p.hand.push(c);log(`Morbid Cemetery: returned ${c.name} to the Battlefield if space was available.`, 'heal');renderAll();}},
-      {label:'Ultimate: grave burst',cost:'Drop hand and equal top Deck cards.',check(w){return !G[w]._mcUltUsed&&G[w].hand.length>0;},fn(w,p,o){ruResolveCasualtyTargets(w,'Morbid Cemetery',window.allOpponents?window.allOpponents(w):[oppOf(w)],function(targets){const n=dropHand(w,1);millTop(w,n);G[w]._mcUltUsed=true;for(let i=0;i<n;i++)targets.forEach(oppId=>{if(G[oppId])casDraw(oppId);});G._areaNoAttack=G._areaNoAttack||{};G._areaNoAttack[w]=Math.max(G._areaNoAttack[w]||0,3);logAs(w,`Morbid Cemetery Ultimate: selected opponents take ${n} Casualty Draw(s). {You} cannot attack this turn or during {your} next 2 turns.`,'dmg');checkWin();renderAll();});}}
+      {label:'Ultimate: grave burst',cost:'Drop hand and equal top Deck cards. You cannot attack this turn or during your next 2 turns.',forfeitsAttack:true,check(w){return !G[w]._mcUltUsed&&G[w].hand.length>0;},fn(w,p,o){ruResolveCasualtyTargets(w,'Morbid Cemetery',window.allOpponents?window.allOpponents(w):[oppOf(w)],function(targets){const n=dropHand(w,1);millTop(w,n);G[w]._mcUltUsed=true;for(let i=0;i<n;i++)targets.forEach(oppId=>{if(G[oppId])casDraw(oppId);});G._areaNoAttack=G._areaNoAttack||{};G._areaNoAttack[w]=Math.max(G._areaNoAttack[w]||0,3);logAs(w,`Morbid Cemetery Ultimate: selected opponents take ${n} Casualty Draw(s). {You} cannot attack this turn or during {your} next 2 turns.`,'dmg');checkWin();renderAll();});}}
     ]}
   };
   AREA_NAMES.forEach(n=>{ADEFS[n]=areaDefsFixed[n]||ADEFS[n]||{passive:'Area has no active profile effect loaded.',effects:[]};});
@@ -14008,7 +14034,7 @@ function useRetL2(idx,card){
     (p.deadzone||[]).filter(c=>c&&c.type==='area'&&ADEFS[c.name]).forEach(areaCard=>{
       const def=ADEFS[areaCard.name];
       (def.effects||[]).forEach((eff,idx)=>{
-        let ok=false; try{ ok=!eff.check||eff.check(who); }catch(e){ ok=false; }
+        const ok=window.ruAreaEffectReady?window.ruAreaEffectReady(who,eff):false;   // the same Area rule every seat is held to
         if(!ok)return;
         out.push({kind:'area',where:'deadzone',zone:'deadzone',card:areaCard,eff,idx,id:'area:'+(areaCard.id||areaCard.name)+':'+idx+':'+ph,tags:[]});
       });
@@ -14556,7 +14582,7 @@ function useRetL2(idx,card){
   if(typeof ADEFS!=='undefined'){
     ADEFS['Halcyon Highlands']={passive:'While in Deadzone, all Phantom Numerals lose 1 RP.',effects:[
       {label:'Gain MP from hand size',cost:'Once per exchange: Drop 1 hand and top Deck.',check(w){const p=pside(w);return p&&p.hand.length>0&&p.deck.length>0&&canUseExchange(w,'Halcyon Gain',1);},fn(w,p){markExchange(w,'Halcyon Gain');dropHandCost(w,'Halcyon Highlands - Drop 1 card from hand.',1,()=>{dropTop(w,1,'discard');const g=p.hand.length;p.mp+=g;logSafe('Halcyon Highlands: gain '+g+' MP for cards remaining in hand.','heal');renderSafe();});}},
-      {label:'Ultimate: Gain 20 Morale',cost:'Send hand to Drop (minimum 5) and top 20 Deck to Drop.',check(w){const p=pside(w);return p&&p.hand.length>=5&&!p._hhUltUsed;},fn(w,p){const n=p.hand.length;ruDrop(p,...p.hand.splice(0));dropTop(w,20,'discard');p.mp+=20;p._hhUltUsed=true;p._hhLockTurns=3;p._hhLockSkipEnd=true;G._areaNoAttack=G._areaNoAttack||{};G._areaNoAttack[w]=Math.max(G._areaNoAttack[w]||0,3);logSafe(ruPOV(w,'Halcyon Highlands Ultimate: {You} sent '+n+' hand card(s) and top 20 Deck to Drop and gained 20 MP. No attacks or Action Cards for 3 of {your} turns.'),'imp');renderSafe();}}
+      {label:'Ultimate: Gain 20 Morale',cost:'Send hand to Drop (minimum 5) and top 20 Deck to Drop. You cannot attack or use Action Cards for 3 turns.',forfeitsAttack:true,check(w){const p=pside(w);return p&&p.hand.length>=5&&!p._hhUltUsed;},fn(w,p){const n=p.hand.length;ruDrop(p,...p.hand.splice(0));dropTop(w,20,'discard');p.mp+=20;p._hhUltUsed=true;p._hhLockTurns=3;p._hhLockSkipEnd=true;G._areaNoAttack=G._areaNoAttack||{};G._areaNoAttack[w]=Math.max(G._areaNoAttack[w]||0,3);logSafe(ruPOV(w,'Halcyon Highlands Ultimate: {You} sent '+n+' hand card(s) and top 20 Deck to Drop and gained 20 MP. No attacks or Action Cards for 3 of {your} turns.'),'imp');renderSafe();}}
     ]};
     ADEFS['Fast Track']={passive:'During your opponent turn, your Haste Numerals gain 1 NP.',effects:[
       {label:'Negate Safeguard activation',cost:'Send 1 card from hand and top Deck to Drop. Once per turn.',check(w){const p=pside(w);return p&&p.hand.length>0&&p.deck.length>0&&canUseTurn(w,'Fast Track Safe',1);},fn(w,p){dropHandCost(w,'Fast Track - Drop 1 card from hand.',1,()=>{dropTop(w,1,'discard');markTurn(w,'Fast Track Safe');G._fastTrackNoSafeguard=other(w);G._haste8NoSafeguards=other(w);logSafe('Fast Track: the opponent cannot activate Safeguards this turn.','info');renderSafe();});}},
@@ -22018,7 +22044,7 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
   function setCityDefs(){
     if(typeof ADEFS !== 'object' || !ADEFS) return;
     ADEFS['City of Recreation'] = {passive:'When sent to Deadzone, add two Extension Numerals from Deck/Drop/Deadzone to hand. With 2+ Extension Numerals, one Flank battle removal is prevented each turn. With 3 Extension Numerals, discard 1 to choose a support effect, then you cannot attack.',effects:[
-      {label:'Flank Extension from Deck',cost:'Send 1 hand card to Drop; need 3 Extension Numerals.',check:function(w){
+      {label:'Flank Extension from Deck',cost:'Send 1 hand card to Drop; need 3 Extension Numerals. You cannot attack this turn.',forfeitsAttack:true,check:function(w){
         var p = side(w);
         return p && fieldEntries(w).filter(function(e){ return isExtNum(e.card); }).length >= 3 && p.hand.length && openFlankZones(p,true).length && (p.deck || []).some(isExtNum);
       },fn:function(w,p,o){
@@ -22035,7 +22061,7 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
           });
         });
       }},
-      {label:'Gain 2 MP per Benevolent Numeral',cost:'Send 1 hand card to Drop; need 3 Extension Numerals.',check:function(w){
+      {label:'Gain 2 MP per Benevolent Numeral',cost:'Send 1 hand card to Drop; need 3 Extension Numerals. You cannot attack this turn.',forfeitsAttack:true,check:function(w){
         var p = side(w);
         return p && fieldEntries(w).filter(function(e){ return isExtNum(e.card); }).length >= 3 && p.hand.length;
       },fn:function(w,p,o){
@@ -22046,7 +22072,7 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
           finish('City of Recreation: gained ' + (2 * count) + ' MP from Benevolent Numerals.','heal');
         });
       }},
-      {label:'Shuffle 4 Drop into Deck',cost:'Send 1 hand card to Drop; need 3 Extension Numerals.',check:function(w){
+      {label:'Shuffle 4 Drop into Deck',cost:'Send 1 hand card to Drop; need 3 Extension Numerals. You cannot attack this turn.',forfeitsAttack:true,check:function(w){
         var p = side(w);
         return p && fieldEntries(w).filter(function(e){ return isExtNum(e.card); }).length >= 3 && p.hand.length && p.discard.length >= 4;
       },fn:function(w,p,o){
@@ -22058,7 +22084,7 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
           });
         });
       }},
-      {label:'Both players shuffle 2 Deadzone/Drop into Deck',cost:'Send 1 hand card to Drop; need 3 Extension Numerals.',check:function(w){
+      {label:'Both players shuffle 2 Deadzone/Drop into Deck',cost:'Send 1 hand card to Drop; need 3 Extension Numerals. You cannot attack this turn.',forfeitsAttack:true,check:function(w){
         var p = side(w);
         return p && fieldEntries(w).filter(function(e){ return isExtNum(e.card); }).length >= 3 && p.hand.length;
       },fn:function(w,p,o){
@@ -25300,12 +25326,30 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
   // runner: costs, its S, an opponent's Shadow 6 after the cost, the effect); a skill that happens on its own — a trigger
   // asks, a reaction answers — in ruUseSkill, in the same order: what stops it being used at all, an armed negation waiting
   // for it (negated before its cost), its cost, its S, an opponent's Shadow 6, its effect. ----
-  // Why `w` cannot use `card`'s skill now, or null.
-  window.ruSkillLocked=function(w,card){
+  // Is "you cannot attack this turn" the PRICE of this skill — its player gives up the turn's attacks to use it? Read from
+  // the printed skill text, sentence by sentence: "Cannot attack this turn.", "You cannot attack the turn you use this
+  // skill (or …).", a closing "Cannot attack." It is not: "This card / That Numeral cannot attack…" (one card, or the
+  // opponent's), "…attack with this card…", "…on your next turn…". A card with several skills ("(Skill 2) …") answers for
+  // skill n; without n, only when every one of its skills carries the price. A Basic card has no skill.
+  var PRICE_SENTENCE=/^(you\s+)?cannot attack(\s+(this turn|the turn you use this skill))?(\s+or\s+[^.]*)?\.?$/i;
+  window.ruSkillForfeitsAttack=function(card,n){
+    if(!card||card.skillType==='Basic')return false;
+    var parts=String(card.skillText||'').split(/\(Skill\s*(\d+)\)/i),segs=[];
+    if(parts.length===1)segs.push({n:null,text:parts[0]});
+    else for(var i=1;i<parts.length;i+=2)segs.push({n:Number(parts[i]),text:parts[i+1]||''});
+    var priced=function(s){ return (s.text.replace(/\([^)]*\)/g,' ').match(/[^.!?]+[.!?]*/g)||[]).some(function(x){ return PRICE_SENTENCE.test(x.trim()); }); };
+    if(n!=null&&segs.length>1){ var one=segs.find(function(s){ return s.n===Number(n); }); return !!one&&priced(one); }
+    return segs.length>0&&segs.every(priced);
+  };
+  // Why `w` cannot use `card`'s skill now (skill n of a card with several), or null.
+  window.ruSkillLocked=function(w,card,n){
     if(!G)return null;
     if(G._noSkills&&G._noSkills[w])return 'you cannot use Numeral skills this turn';
     var lock=G._noOtherSkills;
     if(lock&&(lock===w||lock.who===w)&&!(card&&lock.cardId===card.id))return 'Haste 7 prevents using other Numeral skills this turn';
+    // a skill whose price is the turn's attacks cannot follow an attack: attacking and using it never share a turn (user
+    // ruling 2026-12-20, the same rule as an attack-forfeiting Area effect); a declaration Cease stopped counts
+    if(window.ruSkillForfeitsAttack(card,n)&&window.ruDeclaredAttackThisTurn(w))return 'you already attacked this turn (its price is that you cannot attack the turn you use it)';
     return null;
   };
   // An armed negation waiting for `w`'s next skill, taken by this one: {by,msg} — the skill is negated before its cost;
@@ -29746,9 +29790,8 @@ window.ruSpecPace=function(base){
     (p.deadzone||[]).filter(function(c){return c&&c.type==='area'&&ADEFS[c.name];}).forEach(function(card){
       var def=ADEFS[card.name];
       (def.effects||[]).forEach(function(eff){
-        var ok=false;
-        try{ok=!eff.check||eff.check(rw);}catch(e){ok=false;}
-        if(ok)out.push({card:card,def:def,eff:eff});
+        // the one Area rule (ruAreaEffectBlock): an effect that forfeits its owner's attack is an own-turn move, never offered here
+        if(ruAreaEffectReady(rw,eff))out.push({card:card,def:def,eff:eff});
       });
     });
     return out;
@@ -29756,7 +29799,8 @@ window.ruSpecPace=function(base){
   window.areaOpponentTurnEntries=areaOpponentTurnEntries;
   function useAreaOpponentEntry(entry,ph){
     closeModal();
-    var rw=ruActor();
+    var rw=ruActor(),why=ruAreaEffectBlock(rw,entry.eff);
+    if(why){logAs(rw,entry.card.name+': '+entry.eff.label+' — '+why+'.','dmg');ruAreaWait(function(){ruResumeAfterOffTurnWindow(ph);});return;}
     log(entry.card.name+': activating '+entry.eff.label+'. Cost: '+entry.eff.cost,'info');
     try{window.ruAreaFX&&window.ruAreaFX(rw,entry.card.class,entry.card);}catch(_e){}
     var oppSide=(G&&G.turn&&G.turn!==rw)?G.turn:oppOf(rw);
