@@ -1685,6 +1685,9 @@ try{window.bankSortKey=bankSortKey;window.bankInsert=bankInsert;}catch(e){}
     // REDIRECT (Reverse E2): Casualty Draws "after this" go to the player who gave the casualty.
     // G._casRedirect holds the side that played Reverse; their incoming casualties go to the opponent.
     var actual = (G._casRedirect===who) ? oppOf(who) : who;
+    // Whether the draw happens is decided here, for the seat that would draw it (after any redirect): a block or a
+    // hold on that seat (Neo Multi Star, field rules, TIME) means it does not happen now.
+    if(window.ruCasualtyHeld&&window.ruCasualtyHeld(actual)){ window._RUcq.shift(); return step(); }
     // BOUNCER: is the recipient's venue (Deadzone) shut? (Cease / Rank Star / Nullify / Naught Star
     // / any effect that set G._casDrawPrevented for that side, or the global negate flag.)
     // If so, the rest of the line is turned away and NEVER drawn — they stay in the Deck.
@@ -1785,7 +1788,6 @@ try{window.bankSortKey=bankSortKey;window.bankInsert=bankInsert;}catch(e){}
 
   function casDraw(who){
     if(!R()||G.gameOver) return null;
-    if(window.ruCasualtyHeld&&window.ruCasualtyHeld(who)) return null;   // held back to a later point (field rules, TIME)
     const meta=arguments[1]||{};
     const cause=meta.source||(window.RUFullmetal?window.RUFullmetal.source():'rule');
     window._RUcq.push({who,source:cause,additional:meta.additional!=null?meta.additional:cause==='action'||cause==='numeral'});
