@@ -3435,10 +3435,14 @@ function beginPhaseBase(ph){
 // ---- [Issue 3] Merged L1..L7 -> beginPhaseL7 (calls beginPhaseBase; called by L8). Guard flags
 //      preserve the two early-returns' exact skip-scopes: L6 phase-win skips L5..Base+afters but
 //      still runs L7-after; L1 Zero-6 skips Base+L1-after but still runs L2..L7 afters. ----
+// A phase boundary settles the game (a queued win or elimination, a side past a loss line) before the next phase
+// begins, except the boundary into the End Phase: the End Phase's own effects (Recover's recovery and the other
+// End Phase effects) can still change the outcome, so that turn is settled when it ends (endTurnCore), after them.
+function ruSettlesEntering(ph){ return ph!=='end'; }
 function beginPhaseL7(ph){
     var _skipInner=false; // set by the L6 queued-phase-win early return
     // (was L6 before) queued eliminations / deferred phase win
-    if(G&&G.phase&&ph!==G.phase){
+    if(G&&G.phase&&ph!==G.phase&&ruSettlesEntering(ph)){
       if(typeof resolveQueuedEliminations==='function')resolveQueuedEliminations();
       if(G._queuedPhaseWin){if(resolveQueuedPhaseWin())_skipInner=true;}
     }
@@ -3792,7 +3796,7 @@ function beginPhaseL35(ph){
     var ending=G&&G.turn, oldPhase=G&&G.phase;
     // (was L34 before) settle any pending win; bail if the game ended at the phase boundary
     var _skipInner=false;
-    try{ window.RUfinalizeWin(); }catch(e){}
+    if(ruSettlesEntering(ph)){ try{ window.RUfinalizeWin(); }catch(e){} }
     if(window.ready() && G.gameOver) _skipInner=true;
     if(!_skipInner){
       // (was L33 before) player Revive queue
@@ -3891,7 +3895,7 @@ function beginPhaseL35(ph){
         }
       }catch(e){}
       // (was L34 after) settle anything the new phase's setup forced
-      try{ window.RUfinalizeWin(); }catch(e){}
+      if(ruSettlesEntering(ph)){ try{ window.RUfinalizeWin(); }catch(e){} }
     }
     return r;
   }
