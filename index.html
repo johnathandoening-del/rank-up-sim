@@ -4684,7 +4684,7 @@ function ruDeclareAttack(aw,aZone,dw,dZone,addonNP,afterResolve,afterCancel){
   const declaration=window.ruRecordAttackDeclaration(aw,aZone,dw,dZone);
   // Resume after the declaration triggers, not at their beginning: declining a skill must not reoffer it.
   const proceed=function(){
-  if(rec&&declaring&&rec.aWho===aw&&rec.attId===declaring.id)addonNP=rec.cards.reduce((n,c)=>n+npOf(c),0);
+  addonNP=ruAddonNPNow(aw,declaring,addonNP);
   const AP=G[aw],att=window.zCard(AP,aZone);
   // What happens after the attack (attacks left, mode, hints) is the ATTACKER's flow — run it as the attacker
   // even when the defender's answer (a Safeguard, a reactive skill) is the input that completed the attack.
@@ -4704,6 +4704,8 @@ function ruDeclareAttack(aw,aZone,dw,dZone,addonNP,afterResolve,afterCancel){
     const tcard=window.zCard(G[dw],dZone);
     if(!tcard){log('The target left the Battlefield — the attack does not resolve.','info');done();return;}
     const tgt={zone:dZone,card:tcard};
+    // a Safeguard (Normalize, ...) may have changed an Addon's NP since the declaration
+    addonNP=ruAddonNPNow(aw,att,addonNP);
     offerReactiveDefense(aw,att,addonNP,tgt,function(){
       if(G.gameOver)return;
       if(G._reactiveNegateAtk){G._reactiveNegateAtk=false;G._defState={};done();retaliate();return;}
@@ -4735,6 +4737,15 @@ function ruAttackParticipants(w,att){
   const cards=att?[att].concat(rec&&rec.aWho===w&&rec.attId===att.id?rec.cards:[]):[];
   return cards.filter((c,i)=>c&&cards.findIndex(x=>x&&x.id===c.id)===i);
 }
+// The Addons' NP as it stands now. An attack's Addons are cards, not a number fixed at the declaration: a
+// Safeguard or reactive skill (Normalize, ...) can change an Addon's NP before damage, and Damage Calculation
+// uses the NP the Addons have then. `addonNP` stands only for an attack with no recorded Addon cards.
+function ruAddonNPNow(w,att,addonNP){
+  const rec=G._atkAddonCards||G._battleAttackContext;
+  if(!(rec&&att&&rec.aWho===w&&rec.attId===att.id&&rec.cards&&rec.cards.length))return addonNP||0;
+  return rec.cards.reduce((n,c)=>n+npOf(c),0);
+}
+window.ruAddonNPNow=ruAddonNPNow;
 window.ruDeclareAttack=ruDeclareAttack;
 function hlTgt(w){
   // Highlight the targetable zones of EVERY living opponent of the acting seat (or seat w), not just one committed side.
@@ -5488,7 +5499,9 @@ function resolveAtkL27(aWho,aZone,dWho,dZone,addonNP){
 function resolveAtkL28(aWho,aZone,dWho,dZone,addonNP){
       // what the battle did (defeats, removals, attacked players) drives the class rules (RU_HOOKS.attackResolved)
       var snap=window.ruAttackSnap?window.ruAttackSnap(aWho,aZone,dWho,dZone):null;
-      var r=resolveAtkL27.apply(this,arguments);
+      // Damage Calculation reads the Addons' NP as it is now, not the sum taken when the attack was declared
+      addonNP=ruAddonNPNow(aWho,window.zCard(G[aWho],aZone),addonNP);
+      var r=resolveAtkL27.call(this,aWho,aZone,dWho,dZone,addonNP);
       if(snap)window.ruAttackResolved(snap);
       return r;
     }
