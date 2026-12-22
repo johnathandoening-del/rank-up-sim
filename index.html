@@ -1633,7 +1633,14 @@ try{window.bankSortKey=bankSortKey;window.bankInsert=bankInsert;}catch(e){}
   // (Tag: the team is one player — a "Casualty Draws against you" stop either partner set covers both)
   function isNeg(who){ return !!(R() && ((G._casDrawPrevented&&ruPlayerSeats(who).some(function(s){ return G._casDrawPrevented[s]; })) || G._casDrawsNegated)); }
   function uiBusy(){ try{ return window.ruUiBusy(); }catch(e){ return false; } }
-  function waitIdle(cb,frame){ if(uiBusy()||G.mode==='oppzonepick'||(G._counterFrame||null)!==frame||(G._counterAtkQ&&G._counterAtkQ.length)){ setTimeout(function(){ waitIdle(cb,frame); },40); return; } cb(); }
+  // Online, every step of this line goes on at a settled point (ruWhenSettled: at the end of the input that frees it,
+  // and always before this screen applies or makes another input) - never on this screen's own timer. A timer on a
+  // hidden or busy tab can be held back for seconds while the other player's next input is already applied here,
+  // so the two screens would apply that input to different states (the Cease E2 -> Cancel -> End Turn desync).
+  function onlineSettle(){ return !!(R()&&window.ruIsOnline&&ruIsOnline()&&window.ruWhenSettled); }
+  function later(fn){ if(onlineSettle())ruWhenSettled(null,fn,{defer:true}); else setTimeout(fn,0); }
+  function idleFor(frame){ return !uiBusy()&&G.mode!=='oppzonepick'&&(G._counterFrame||null)===frame&&!(G._counterAtkQ&&G._counterAtkQ.length); }
+  function waitIdle(cb,frame){ if(idleFor(frame)){ cb(); return; } if(onlineSettle()){ ruWhenSettled(function(){ return idleFor(frame); },cb); return; } setTimeout(function(){ waitIdle(cb,frame); },40); }
   function track(who,card){ G._casCardsThisTurn=G._casCardsThisTurn||{player:[],ai:[]}; (G._casCardsThisTurn[who]=G._casCardsThisTurn[who]||[]).push(card); }
   // A field zone (Rank / Flanks / Δ) may ONLY ever hold a Numeral-like card — never an Action or Area
   // card. A Dead-Draw (E2) resolving during the Damage Step must not be able to leave one there, so
@@ -1659,8 +1666,8 @@ try{window.bankSortKey=bankSortKey;window.bankInsert=bankInsert;}catch(e){}
     var _clr=function(){ ruClearPrompt(mate); };
     window.openModal('Casualty Draw: '+card.name,
       '<div style="padding:.6rem;border:1px solid rgba(255,255,255,.1);border-radius:6px;"><div style="font-weight:600;">'+card.name+' entered your team’s Deadzone from '+sidePossLower(owner)+' Deck; '+sideSubjectLabel(owner)+' did not activate it.</div><div style="font-size:.78rem;color:var(--text-dim);margin-top:.35rem;">E2: '+(card.e2||'no effect')+'</div></div><p style="font-size:.78rem;color:var(--text-dim);margin-top:.4rem;">Activate its E2 effect yourself? You pay its costs and get its effect. It resolves fully before the next Casualty Draw is pulled.</p>',
-      [{label:'Activate E2 Effect',cls:'mb-skill',fn:function(){ _clr(); window.closeModal(); setTimeout(function(){ doE2(mate,card,next); },0); }},
-       {label:'Skip Effect',fn:function(){ _clr(); window.closeModal(); setTimeout(next,0); }}]);
+      [{label:'Activate E2 Effect',cls:'mb-skill',fn:function(){ _clr(); window.closeModal(); later(function(){ doE2(mate,card,next); }); }},
+       {label:'Skip Effect',fn:function(){ _clr(); window.closeModal(); later(next); }}]);
   }
 
   window._RUcq = window._RUcq || [];
@@ -1673,7 +1680,7 @@ try{window.bankSortKey=bankSortKey;window.bankInsert=bankInsert;}catch(e){}
     // Never open the Casualty Draw confirmation on top of another open modal/picker (e.g. a
     // Fission skill's hand-cost or Deck-search prompt) — that silently orphans this draw's
     // E2 prompt and permanently stalls the whole queue. Wait for the UI to go idle first.
-    if(uiBusy()||G.mode==='oppzonepick'){ setTimeout(step,40); return; }
+    if(uiBusy()||G.mode==='oppzonepick'){ if(onlineSettle())ruWhenSettled(function(){ return !uiBusy()&&G.mode!=='oppzonepick'; },step); else setTimeout(step,40); return; }
     var entry=window._RUcq[0],who=typeof entry==='string'?entry:entry.who;
     // REDIRECT (Reverse E2): Casualty Draws "after this" go to the player who gave the casualty.
     // G._casRedirect holds the side that played Reverse; their incoming casualties go to the opponent.
@@ -1762,13 +1769,13 @@ try{window.bankSortKey=bankSortKey;window.bankInsert=bankInsert;}catch(e){}
       if(hasE2){
         window.openModal('Casualty Draw: '+card.name,
           '<div style="padding:.6rem;border:1px solid rgba(255,255,255,.1);border-radius:6px;"><div style="font-weight:600;">'+card.name+' entered '+_poss+' Deadzone.</div><div style="font-size:.78rem;color:var(--text-dim);margin-top:.35rem;">E2: '+(card.e2||'no effect')+'</div></div><p style="font-size:.78rem;color:var(--text-dim);margin-top:.4rem;">Activate its E2 effect now? It resolves fully before the next Casualty Draw is pulled.</p>',
-          [{label:'Activate E2 Effect',cls:'mb-skill',fn:function(){ _clr(); window.closeModal(); setTimeout(function(){ doE2(who,card,cont); },0); }},
-           {label:'Skip Effect',fn:function(){ _clr(); window.closeModal(); setTimeout(function(){ partnerDeadDraw(who,card,cont); },0); }}]);
+          [{label:'Activate E2 Effect',cls:'mb-skill',fn:function(){ _clr(); window.closeModal(); later(function(){ doE2(who,card,cont); }); }},
+           {label:'Skip Effect',fn:function(){ _clr(); window.closeModal(); later(function(){ partnerDeadDraw(who,card,cont); }); }}]);
         return;
       }
       window.openModal('Casualty Draw: '+card.name,
         '<p style="font-size:.82rem;">'+card.name+(toDiscard?' fills '+_poss+' Deadzone deficit and goes to the Discard.':' is sent to '+_poss+' Deadzone as a casualty.')+'</p>',
-        [{label:'Continue',cls:'mb-skill',fn:function(){ _clr(); window.closeModal(); setTimeout(cont,0); }}]);
+        [{label:'Continue',cls:'mb-skill',fn:function(){ _clr(); window.closeModal(); later(cont); }}]);
       return;
     }
     // Bot seat (offline AI): auto-resolve E2, no prompt.
