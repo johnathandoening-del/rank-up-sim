@@ -8095,10 +8095,8 @@ const SDEFS={
     }}]
   }
 },
-'Inferno 0':{source:'bank',phases:['main','standby','battle'],steps:[
-  {type:'pick_hand',count:1,min:1,to:'discard',label:'Drop 1 card from your hand.'},
-  {type:'effect',fn(who,p,opp,fz,card,ctx,G){G._inferno0=who;log('Inferno 0: Will negate Morale Damage from Wildfire\'s first effect.','info');}}
-]},
+// Inferno 0 is used as Wildfire's first effect hits its owner (resolveWildfireShare), not activated on its own.
+'Inferno 0':{source:'bank',phases:['main','standby','battle'],reactive:true,steps:[]},
 'Inferno 1':{source:'any',phases:['main','standby','battle'],steps:[
   {type:'move_self',to:'deadzone'},
   {type:'search_deck',count:1,min:1,to:'deadzone_cas',filter:c=>c.name==='Wildfire',label:'Send one Wildfire from your deck to your Deadzone.'}
@@ -20842,10 +20840,6 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
   }
 
   if(typeof SDEFS==='object'&&SDEFS){
-    SDEFS['Inferno 0']={source:'bank',phases:['main','standby','battle'],steps:[
-      {type:'pick_hand',count:1,min:1,to:'discard',label:'Drop 1 card from your hand to arm Inferno 0 against Wildfire.'},
-      {type:'effect',fn:function(w){G._ru158Inferno0Armed=G._ru158Inferno0Armed||{};G._ru158Inferno0Armed[w]=true;safeLog('Inferno 0: Wildfire first-effect Morale Damage to '+(sideObjectLabel(w))+' will be negated.','heal');}}
-    ]};
     SDEFS['Inferno 1']={source:'any',phases:['main','standby','battle'],check:function(w,card,fieldZone){
       if(fieldZone!=='hand'&&!isBattlefieldSource(fieldZone)){return false;}
       return true;
@@ -20911,24 +20905,30 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
   function areaAgeLocal(w,name){var p=side(w);if(!p)return 0;var t=(p.areaTimers||{})[name];return t===undefined?0:((G._turnNo||0)-t);}
   function wildfireDamageFor(w){return allFieldCards(w).reduce(function(s,c){return s+Math.max(0,rp(c));},0);}
   window.wildfireDamageFor=wildfireDamageFor;
-  function hasInferno0Bank(w){var p=side(w);return !!(p&&p.bank&&p.bank.some(function(c){return c&&c.class==='inferno'&&c.numeral===0;}));}
+  function inferno0InBank(w){var p=side(w);return (p&&p.bank||[]).find(function(c){return c&&c.class==='inferno'&&c.numeral===0;})||null;}
+  // Wildfire's first effect: the seat loses MP equal to its Battlefield RP total. With Inferno 0 in its Bank and a card
+  // in hand, it may use Inferno 0's skill as the damage hits. Like every skill use, the card's S value is the MP its user
+  // gains (Inferno 0: -1) and its cost is paid (drop 1 hand card); the Wildfire Morale Damage to that seat is negated.
   function resolveWildfireShare(w,dmg){
     var p=side(w);
     if(!p||dmg<=0)return;
-    if(hasInferno0Bank(w)&&p.hand&&p.hand.length){
-      var finish=function(c){
-        if(c)moveTo(p,c,'discard');
-        G._ru158Inferno0Armed=G._ru158Inferno0Armed||{};
-        G._ru158Inferno0Armed[w]=false;
-        safeLog('Inferno 0 ('+(sidePossLower(w))+' Bank): dropped '+(c?c.name:'a hand card')+' to negate Wildfire Morale Damage.','heal');
-        renderSafe();checkSafe();
-      };
-      if(isHumanSeat(w))chooseOne(w,'Inferno 0 - choose 1 hand card to Drop and negate Wildfire damage.',p.hand.slice(),false,finish);
-      else finish(p.hand.slice().sort(function(a,b){return np(a)-np(b);})[0]);
-      return;
-    }
-    ruLoseMP(p,dmg,'numeral');
-    safeLog(((sideVerbLabel(w,'lose')+' '))+dmg+' MP from Wildfire.','dmg');
+    var card=inferno0InBank(w);
+    var take=function(){ ruLoseMP(p,dmg,'numeral'); safeLog(sideVerbLabel(w,'lose')+' '+dmg+' MP from Wildfire.','dmg'); };
+    if(!card||!p.hand||!p.hand.length){ take(); return; }
+    var sVal=(typeof card.S==='number'&&card.S!==99&&card.S!==-99)?card.S:0;
+    var use=function(c){
+      if(!c||p.hand.indexOf(c)===-1){ take(); renderSafe();checkSafe(); return; }
+      if(sVal){ p.mp+=sVal; safeLog(card.name+': '+(sVal>0?'+':'')+sVal+' MP.',sVal>0?'heal':'dmg'); }
+      moveTo(p,c,'discard');
+      safeLog('Inferno 0 ('+sidePossLower(w)+' Bank): dropped '+c.name+'; the Wildfire Morale Damage to '+sideObjectLabel(w)+' is negated.','heal');
+      renderSafe();checkSafe();
+    };
+    if(!isHumanSeat(w)){ if(dmg+sVal>0)use(p.hand.slice().sort(function(a,b){return np(a)-np(b);})[0]); else take(); return; }
+    ruOwnPrompt(w);
+    openModal('Wildfire — Inferno 0','<p style="font-size:.82rem;">Wildfire deals '+dmg+' Morale Damage to '+sideObjectLabel(w)+'. Use Inferno 0 from the Bank to negate it ('+(sVal>0?'+':'')+sVal+' MP, drop 1 card from hand)?</p>',[
+      {label:'Use Inferno 0',cls:'mb-skill',fn:function(){ closeModal(); chooseOne(w,'Inferno 0 - drop 1 card from your hand.',p.hand.slice(),false,use); }},
+      {label:'Take '+dmg+' Morale Damage',fn:function(){ closeModal(); take(); renderSafe();checkSafe(); }}
+    ]);
   }
   window.resolveWildfireShare=resolveWildfireShare;
 
