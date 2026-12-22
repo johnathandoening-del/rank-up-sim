@@ -7631,6 +7631,20 @@ function cancelPick(){
 
 // ═══ SKILL FLOW RUNNER ═══
 let SF=null;
+// The zones a skill cost names as where THIS card is when the skill is used: the zones in "this card ... from <zones>"
+// (up to "to"/"into"/"back"/"onto", which begin the destination) and in "while in your <zones>". A zone the card is
+// sent TO ("Send this card to the Deadzone") is a destination, and "Drop this card" is a verb; neither is a place the
+// skill may be used from. Returns {hand,bank,drop,deadzone} flags.
+function ruSkillCostOrigins(cost){
+  var t=String(cost||''),z={},m;
+  function add(s){s=s.toLowerCase();if(/\bhand\b/.test(s))z.hand=true;if(/\bbank\b/.test(s))z.bank=true;if(/\bdrop\b/.test(s))z.drop=true;if(/\bdeadzone\b/.test(s))z.deadzone=true;}
+  var from=/\bthis card\b[^.;]*?\bfrom\s+([^.;]*?)(?=\s+(?:to|into|back|onto)\b|[.;]|$)/gi;
+  while((m=from.exec(t)))add(m[1]);
+  var inZone=/\bwhile in\s+([^,.;]*)/gi;
+  while((m=inZone.exec(t)))add(m[1]);
+  return z;
+}
+window.ruSkillCostOrigins=ruSkillCostOrigins;
 function startSkillBase(who,fieldZone,card){
   if(G.gameOver)return;
   const def=SDEFS[card.name];
@@ -7652,11 +7666,14 @@ function startSkillBase(who,fieldZone,card){
    if(_why){log(`${card.name}: its cost cannot be paid (${_why}).`,'dmg');return;}}
   // Zone gate: a skill may only be activated from the zone its definition permits  this stops a
   // Bank-source skill (e.g. a Skilled 2) from being activated, and self-targeting, from the Rank Zone.
+  // An 'any'-source skill is used from the Bank, the Drop or the Deadzone only when its cost names that zone as where
+  // this card is (ruSkillCostOrigins).
   {var _src=def.source||'field';
-   var _scLoc=(card.skillCost||'');
+   var _org=_src==='any'?ruSkillCostOrigins(card.skillCost):{};
    var _bad=(_src==='bank'&&fieldZone!=='bank')||(_src==='hand'&&fieldZone!=='hand')||(_src==='grave'&&fieldZone!=='deadzone'&&fieldZone!=='grave'&&fieldZone!=='discard')||(_src==='field'&&['rank','left-flank','right-flank','rear-flank','delta'].indexOf(fieldZone)<0)
-      ||(_src==='any'&&fieldZone==='bank'&&!/\bbank\b/i.test(_scLoc))
-      ||(_src==='any'&&(fieldZone==='deadzone'||fieldZone==='discard'||fieldZone==='drop')&&!/\b(drop|deadzone)\b/i.test(_scLoc));
+      ||(_src==='any'&&fieldZone==='bank'&&!_org.bank)
+      ||(_src==='any'&&fieldZone==='deadzone'&&!_org.deadzone)
+      ||(_src==='any'&&(fieldZone==='discard'||fieldZone==='drop')&&!_org.drop);
    if(_bad){log(card.name+"'s skill cannot be used from the "+fieldZone+'.','info');return;}}
   if(def.multiSkill){_openMultiSkill(who,fieldZone,card,def);return;}
   const sVal=(typeof card.S==='number'&&card.S!==99&&card.S!==-99)?card.S:0;
