@@ -3290,11 +3290,14 @@ function beginPhaseBase(ph){
     const maxA=ruEffectiveA(p);
     if(p.mx1NoActionNext){p.mx1NoActionNext=false;p.actUsed=ruEffectiveA(p);log('Maximum 1 effect: '+sideSubjectLabel(G.turn)+' cannot use Action Cards this turn.','dmg');}
     log(`${turnPossessive} Main Phase \u2014 ${maxA} Action slot(s). Use Skills/Area Cards.`);
-    wildfireMainPhase(); // Wildfire passive triggers during its owner's opponent's Main Phase
+    // a Main Phase played again inside an interrupted phase is the turn player's alone: for every other seat the
+    // interrupted phase goes on, so neither an opponent's-Main-Phase effect nor an off-turn window happens in it
+    const _redo=ruInRedo();
+    if(!_redo)wildfireMainPhase(); // Wildfire passive triggers during its owner's opponent's Main Phase
     if(myTurn){show('btn-sd');show('btn-rv');setHint(ruTurnHint(G.turn));}
     else if(botTurn)setTimeout(()=>aiDo('main'),800);
     renderAll();
-    if(!botTurn)ruOfferOffTurnWindows('main');
+    if(!botTurn&&!_redo)ruOfferOffTurnWindows('main');
   }
   else if(ph==='standby'){
     log(`${turnPossessive} Standby Phase.`);
@@ -3442,18 +3445,42 @@ function beginPhaseBase(ph){
 //  - the boundaries inside an interrupted phase: a phase interrupted to redo an earlier one (Temporal 8: "you may redo
 //    your Main Phase before attacking again") has not ended — it is put off. The phases played again until it resumes
 //    belong to it, so it ends (and the game is settled) when the resumed phase is left.
+// Interrupting a phase (ruRedoPhase) is the turn player stepping out of it to play an earlier phase again, keeping
+// everything done so far, and then returning to it. For every other seat that phase never stopped. So:
+//  - leaving it for the redo does not end it (beginPhase: no end-of-phase effects, no settling);
+//  - the phases played again are the turn player's alone (ruInRedo): nothing that answers another seat's view of the
+//    turn happens in them (Wildfire's "during an opponent's Main Phase", the off-turn windows);
+//  - returning to it does not begin it again (ruResumePhase): it goes on where it was left;
+//  - it ends, and the game is settled, when the resumed phase is left.
+function ruInterruptedNow(){ var r=G&&G._interrupted; return r&&r.turnNo===G._turnNo&&r.seat===G.turn?r:null; }
+function ruInRedo(){ var r=ruInterruptedNow(); return !!(r&&!r.resumed); }
+window.ruInRedo=ruInRedo;
 function ruInterruptedHolds(ph){
-  var r=G&&G._interrupted; if(!r||r.turnNo!==G._turnNo||r.seat!==G.turn)return false;
+  var r=ruInterruptedNow(); if(!r)return false;
   return !(r.resumed&&G.phase===r.phase&&ph!==r.phase);
 }
 function ruSettlesEntering(ph){ return ph!=='end'&&!ruInterruptedHolds(ph); }
 // Interrupt the current phase to play phase `ph` again; the interrupted phase resumes when the turn reaches it again.
 window.ruRedoPhase=function(ph){ G._interrupted={phase:G.phase,seat:G.turn,turnNo:G._turnNo,resumed:false}; beginPhase(ph); };
-// (at each boundary, after it is settled or not) the interrupted phase resumes when it is entered again; it is over once left
+// (at each boundary, after it is settled or not) the interrupted phase is over once the resumed phase is left
 function ruTrackInterrupted(ph){
   var r=G&&G._interrupted; if(!r)return;
-  if(r.turnNo!==G._turnNo||r.seat!==G.turn||(r.resumed&&G.phase===r.phase&&ph!==r.phase)){ delete G._interrupted; return; }
-  if(ph===r.phase&&G.phase!==ph)r.resumed=true;
+  if(r.turnNo!==G._turnNo||r.seat!==G.turn||(r.resumed&&G.phase===r.phase&&ph!==r.phase))delete G._interrupted;
+}
+// Return to the interrupted phase: the phase being left (the last one played again) ends, and the interrupted phase
+// goes on — none of its beginning happens again (no resets, no start-of-phase effects, no off-turn windows).
+function ruResumePhase(r){
+  try{ if(window.ruPhaseEnding&&G.phase&&G.phase!==r.phase)window.ruPhaseEnding(G.phase); }catch(e){console.error(e);}
+  r.resumed=true;
+  G._phaseSeq=(G._phaseSeq||0)+1;
+  G.phase=r.phase;G.mode='normal';G.selAttacker=null;G.selAddon=null;G.selRelieveTarget=null;
+  clearHL();hide('btn-can');hide('btn-atk');hide('btn-sd');hide('btn-rv');setHint('');
+  const botTurn=ruBotControlledSeat(G.turn),myTurn=ruLocalSeatActive(G.turn);
+  if(myTurn){show('btn-adv');show('btn-end');}else{hide('btn-adv');hide('btn-end');}
+  log(`${sidePossessiveLabel(G.turn)} ${r.phase.charAt(0).toUpperCase()+r.phase.slice(1)} Phase goes on.`);
+  if(r.phase==='battle'){if(myTurn){show('btn-atk');show('btn-sd');setHint(ruTurnHint(G.turn));}else if(botTurn)setTimeout(()=>aiDo('battle'),900);}
+  updPhase();renderAll();
+  if(window.RUTime)RUTime.changed();
 }
 function beginPhaseL7(ph){
     var _skipInner=false; // set by the L6 queued-phase-win early return
@@ -3922,9 +3949,13 @@ function beginPhase(ph){
       if(G&&G._timeEnding&&ph!=='end')return;
       // a card's rule may begin another phase instead (a second Battle Phase)
       {const _rd=window.ruPhaseRedirect&&G&&!G.gameOver&&window.ruPhaseRedirect(ph);if(_rd&&_rd!==ph)return beginPhase(_rd);}
+      // returning to a phase a redo interrupted does not begin it: it goes on where it was left
+      {const _ir=G&&!G.gameOver&&ruInterruptedNow();if(_ir&&!_ir.resumed&&ph===_ir.phase&&G.phase!==ph)return ruResumePhase(_ir);}
       if(G)G._phaseSeq=(G._phaseSeq||0)+1;   // every phase that begins is a new point of the game (the same phase again too)
-      // the phase being left ends here, before the next one does anything ("at the end of the phase")
-      try{ if(window.ruPhaseEnding&&G&&!G.gameOver&&G.phase&&G.phase!==ph)window.ruPhaseEnding(G.phase); }catch(e){console.error(e);}
+      // the phase being left ends here, before the next one does anything ("at the end of the phase") — unless a redo
+      // only interrupts it (it is put off, not over)
+      {const _ir=G&&ruInterruptedNow(),_put=!!(_ir&&!_ir.resumed&&G.phase===_ir.phase);
+      try{ if(!_put&&window.ruPhaseEnding&&G&&!G.gameOver&&G.phase&&G.phase!==ph)window.ruPhaseEnding(G.phase); }catch(e){console.error(e);}}
       // "After the Battle Phase" effects that need a choice (Shooting Star) resolve before the End Phase hands the turn on
       if(ph==='end'&&!G._timeEnding&&window.ruBeforeEnd&&window.ruBeforeEnd(function(){beginPhase('end');}))return;
       if(ph==='draw'&&window.ruCaptureTurnStart&&G&&!G.gameOver)window.ruCaptureTurnStart();

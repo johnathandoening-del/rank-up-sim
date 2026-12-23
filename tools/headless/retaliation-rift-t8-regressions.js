@@ -58,7 +58,8 @@ function burningStar(temporal,take){
   assert.equal(p.run('ruSettlePending()'),0,'everything settles');
   console.log(`PASS ${temporal} Temporal / ${inferno} Burning Star: Rift ${take?'taken — effect put off, no counterattack':'declined — then the counterattack'}`);
 }
-function t8Redo(temporal){
+function t8Redo(temporal,o){
+  o=o||{};
   const other=temporal==='player'?'ai':'player';
   const p=pair(other,{[temporal]:'temporal',[other]:'inferno'});
   p.run(`${NUM}
@@ -67,14 +68,19 @@ function t8Redo(temporal){
     var T=G.${temporal};window.t8=mkNum(ND.temporal.find(c=>c.n===8),'temporal');T.rankZone=t8;G.${other}.rankZone=num(1,0);
     G.turn='${temporal}';G.phase='battle';G.mode='normal';
     t8._t8={turn:G._turnNo,rp:1,redone:false};t8.attacksLeft=2;t8.canAttack=true;
-    T.mp=0;checkWin();ruFieldWatch();`);
+    T.mp=0;checkWin();ruFieldWatch();
+    ${o.wildfire?`var wf=mkArea('inferno');G.${other}.deadzone=[wf];G.${other}.cas=1;G.${other}.areaTimers={Wildfire:1};G._wfVisits={${other}:3,${temporal}:0};G._wfTurnTok={};`:''}`);
   assert.equal(p.run('!!G.gameOver'),false,'a morale-zero win waits for the end of the phase');
   assert.ok(p.run('!!G._queuedPhaseWin'),'and is queued');
   p.apply({t:'atkMode',s:temporal});p.apply({t:'zone',s:temporal,o:temporal,z:'rank'});p.apply({t:'zone',s:temporal,o:other,z:'rank'});
   const d=clearTo(p,x=>/redo your Main Phase/.test(x.title||''));
   assert.equal(d.owner,temporal,JSON.stringify(d));
+  // what the Battle Phase holds before the redo, and every time it is ended
+  p.run(`window.__au=JSON.stringify(G.${temporal}.attacksUsed||{});G._defState=Object.assign(G._defState||{},{__mark:1});
+    window.__be=0;if(!window.__beWrapped){var o0=window.ruPhaseEnding;window.ruPhaseEnding=function(ph){if(ph==='battle')window.__be++;return o0.apply(this,arguments);};window.__beWrapped=true;}`);
   p.button('Redo Main Phase');
   assert.equal(p.run('!!G.gameOver'),false,'the redo does not end the Battle Phase');
+  assert.equal(p.run('window.__be'),0,'stepping out for the redo does not end the Battle Phase');
   assert.equal(p.run(`G.${temporal}.mp`),5,'Temporal 8 S5');
   assert.equal(p.run('G.phase'),'main');
   console.log(`PASS ${temporal} Temporal 8: redoing the Main Phase gains S5`);
@@ -91,8 +97,12 @@ function t8Interrupted(temporal,recover){
   assert.equal(p.run('!!G.gameOver'),false,'the redone Main Phase ending is not the end of the Battle Phase');
   p.apply({t:'adv',s:temporal});clearTo(p,()=>false);assert.equal(p.run('G.phase'),'battle');
   assert.equal(p.run('!!G.gameOver'),false,'nor is returning to it');
+  assert.equal(p.run(`JSON.stringify(G.${temporal}.attacksUsed||{})`),p.run('window.__au'),'the resumed Battle Phase keeps the attacks already made');
+  assert.equal(p.run('(G._defState||{}).__mark'),1,'and the defending seat\'s state: for it the Battle Phase never stopped');
+  assert.equal(p.run('window.__be'),0,'returning to the Battle Phase does not end it either');
   if(recover)p.run(`G.${temporal}.mp=4;`);
   p.apply({t:'end',s:temporal});clearTo(p,()=>false);
+  assert.equal(p.run('window.__be'),1,'the Battle Phase ends once: when the resumed Battle Phase is left');
   if(recover){
     assert.equal(p.run('!!G.gameOver'),false,'back above 0 when the resumed Battle Phase ends: no loss');
     assert.equal(p.run('G.turn'),other,'the turn passes');
@@ -101,6 +111,13 @@ function t8Interrupted(temporal,recover){
     assert.equal(p.run(`!!(G.eliminated||{})['${temporal}']&&!(G.eliminated||{})['${other}']`),true,'the Temporal seat is the one that lost');
   }
   console.log(`PASS ${temporal} Temporal 8: the interrupted Battle Phase settles when the resumed one ends (${recover?'recovered — no loss':'still at -2 — loss'})`);
+}
+// The redone Main Phase is the Temporal player's alone: for the opponent the Battle Phase goes on, so the opponent's
+// Wildfire ("during an opponent's Main Phase") does not fire in it.
+function t8RedoNoWildfire(temporal){
+  const p=t8Redo(temporal,{wildfire:true});
+  assert.equal(p.run(`G.${temporal}.mp`),5,'no Wildfire in the redone Main Phase (Temporal 8 R3 would have cost 3)');
+  console.log(`PASS ${temporal} Temporal 8: the opponent's Wildfire does not fire in the redone Main Phase`);
 }
 // A loss the new phase's own setup forces (Wildfire at the start of an opponent's Main Phase) is queued like any other
 // and settles at the end of that Main Phase: its player still has the phase to answer it.
@@ -124,5 +141,5 @@ function wildfireMainStart(inferno,recover){
     assert.equal(p.run(`!!(G.eliminated||{})['${other}']&&!(G.eliminated||{})['${inferno}']`),true,'the seat Wildfire put past the line is the one that lost'); }
   console.log(`PASS ${inferno} Wildfire at ${other}'s Main start: settles at the end of the Main Phase (${recover?'recovered — no loss':'still at -1 — loss'})`);
 }
-for(const t of ['player','ai']){burningStar(t,false);burningStar(t,true);t8Interrupted(t,true);t8Interrupted(t,false);}
+for(const t of ['player','ai']){burningStar(t,false);burningStar(t,true);t8Interrupted(t,true);t8Interrupted(t,false);t8RedoNoWildfire(t);}
 for(const i of ['player','ai']){wildfireMainStart(i,true);wildfireMainStart(i,false);}
