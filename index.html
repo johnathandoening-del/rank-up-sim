@@ -3436,9 +3436,25 @@ function beginPhaseBase(ph){
 //      preserve the two early-returns' exact skip-scopes: L6 phase-win skips L5..Base+afters but
 //      still runs L7-after; L1 Zero-6 skips Base+L1-after but still runs L2..L7 afters. ----
 // A phase boundary settles the game (a queued win or elimination, a side past a loss line) before the next phase
-// begins, except the boundary into the End Phase: the End Phase's own effects (Recover's recovery and the other
-// End Phase effects) can still change the outcome, so that turn is settled when it ends (endTurnCore), after them.
-function ruSettlesEntering(ph){ return ph!=='end'; }
+// begins — it is the end of the phase being left. Two boundaries are not:
+//  - the boundary into the End Phase: the End Phase's own effects (Recover's recovery and the other End Phase
+//    effects) can still change the outcome, so that turn is settled when it ends (endTurnCore), after them;
+//  - the boundaries inside an interrupted phase: a phase interrupted to redo an earlier one (Temporal 8: "you may redo
+//    your Main Phase before attacking again") has not ended — it is put off. The phases played again until it resumes
+//    belong to it, so it ends (and the game is settled) when the resumed phase is left.
+function ruInterruptedHolds(ph){
+  var r=G&&G._interrupted; if(!r||r.turnNo!==G._turnNo||r.seat!==G.turn)return false;
+  return !(r.resumed&&G.phase===r.phase&&ph!==r.phase);
+}
+function ruSettlesEntering(ph){ return ph!=='end'&&!ruInterruptedHolds(ph); }
+// Interrupt the current phase to play phase `ph` again; the interrupted phase resumes when the turn reaches it again.
+window.ruRedoPhase=function(ph){ G._interrupted={phase:G.phase,seat:G.turn,turnNo:G._turnNo,resumed:false}; beginPhase(ph); };
+// (at each boundary, after it is settled or not) the interrupted phase resumes when it is entered again; it is over once left
+function ruTrackInterrupted(ph){
+  var r=G&&G._interrupted; if(!r)return;
+  if(r.turnNo!==G._turnNo||r.seat!==G.turn||(r.resumed&&G.phase===r.phase&&ph!==r.phase)){ delete G._interrupted; return; }
+  if(ph===r.phase&&G.phase!==ph)r.resumed=true;
+}
 function beginPhaseL7(ph){
     var _skipInner=false; // set by the L6 queued-phase-win early return
     // (was L6 before) queued eliminations / deferred phase win
@@ -3797,6 +3813,7 @@ function beginPhaseL35(ph){
     // (was L34 before) settle any pending win; bail if the game ended at the phase boundary
     var _skipInner=false;
     if(ruSettlesEntering(ph)){ try{ window.RUfinalizeWin(); }catch(e){} }
+    ruTrackInterrupted(ph);
     if(window.ready() && G.gameOver) _skipInner=true;
     if(!_skipInner){
       // (was L33 before) player Revive queue
@@ -3894,8 +3911,8 @@ function beginPhaseL35(ph){
           window.checkSafeSG8();window.renderSafeSG8();
         }
       }catch(e){}
-      // (was L34 after) settle anything the new phase's setup forced
-      if(ruSettlesEntering(ph)){ try{ window.RUfinalizeWin(); }catch(e){} }
+      // (a loss the new phase's own setup forces — Wildfire at the start of a Main Phase — is queued like any other and
+      // settles at the end of that phase: its player still has the phase to answer it)
     }
     return r;
   }
@@ -27905,10 +27922,11 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
       if(elements.length)say('Temporal 8: discarded Elements return to their original Delta cards ('+names(elements)+').','imp');
       ask(w,'Temporal 8 — redo your Main Phase?','Temporal 8 has '+atkLeft(c)+' attack(s) left. Redo your Main Phase before attacking again?','Redo Main Phase',function(){
         if(G.gameOver||G.turn!==w)return;
-        // redoing the Main Phase is a use of Temporal 8's skill (its second part), so it gains its S value like every
-        // use — before the Battle Phase ends and its queued win check reads the MP
+        // redoing the Main Phase is a use of Temporal 8's skill (its second part), so it gains its S value like every use
         skillMP(w,c);
-        say('Temporal 8: '+sideSubjectLabel(w)+' '+(isLocalHumanSeat(w)?'redo':'redoes')+' the Main Phase.','imp'); beginPhase('main');
+        say('Temporal 8: '+sideSubjectLabel(w)+' '+(isLocalHumanSeat(w)?'redo':'redoes')+' the Main Phase.','imp');
+        // the Battle Phase is put off, not ended: it ends (and the game is settled) when the resumed Battle Phase is left
+        window.ruRedoPhase('main');
       },function(){});
     },{defer:true});
   });

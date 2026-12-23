@@ -74,9 +74,55 @@ function t8Redo(temporal){
   const d=clearTo(p,x=>/redo your Main Phase/.test(x.title||''));
   assert.equal(d.owner,temporal,JSON.stringify(d));
   p.button('Redo Main Phase');
-  assert.equal(p.run('!!G.gameOver'),false,'the redo gained Temporal 8 its S value before the Battle Phase ended');
+  assert.equal(p.run('!!G.gameOver'),false,'the redo does not end the Battle Phase');
   assert.equal(p.run(`G.${temporal}.mp`),5,'Temporal 8 S5');
   assert.equal(p.run('G.phase'),'main');
-  console.log(`PASS ${temporal} Temporal 8: redoing the Main Phase gains S5 before the queued win check`);
+  console.log(`PASS ${temporal} Temporal 8: redoing the Main Phase gains S5`);
+  return p;
 }
-for(const t of ['player','ai']){burningStar(t,false);burningStar(t,true);t8Redo(t);}
+// The Battle Phase a Temporal 8 redo interrupts is put off, not ended: the redone Main and Standby boundaries and the
+// return to Battle settle nothing; the game is settled when the resumed Battle Phase is left — a loss only if the
+// player is still past the line then.
+function t8Interrupted(temporal,recover){
+  const other=temporal==='player'?'ai':'player',p=t8Redo(temporal);
+  p.run(`G.${temporal}.mp=-2;checkWin();`);
+  assert.equal(p.run('!!G.gameOver'),false,'a loss in the redone Main Phase waits');
+  p.apply({t:'adv',s:temporal});assert.equal(p.run('G.phase'),'standby');
+  assert.equal(p.run('!!G.gameOver'),false,'the redone Main Phase ending is not the end of the Battle Phase');
+  p.apply({t:'adv',s:temporal});clearTo(p,()=>false);assert.equal(p.run('G.phase'),'battle');
+  assert.equal(p.run('!!G.gameOver'),false,'nor is returning to it');
+  if(recover)p.run(`G.${temporal}.mp=4;`);
+  p.apply({t:'end',s:temporal});clearTo(p,()=>false);
+  if(recover){
+    assert.equal(p.run('!!G.gameOver'),false,'back above 0 when the resumed Battle Phase ends: no loss');
+    assert.equal(p.run('G.turn'),other,'the turn passes');
+  }else{
+    assert.equal(p.run('!!G.gameOver'),true,'still past the line when the resumed Battle Phase ends: the loss');
+    assert.equal(p.run(`!!(G.eliminated||{})['${temporal}']&&!(G.eliminated||{})['${other}']`),true,'the Temporal seat is the one that lost');
+  }
+  console.log(`PASS ${temporal} Temporal 8: the interrupted Battle Phase settles when the resumed one ends (${recover?'recovered — no loss':'still at -2 — loss'})`);
+}
+// A loss the new phase's own setup forces (Wildfire at the start of an opponent's Main Phase) is queued like any other
+// and settles at the end of that Main Phase: its player still has the phase to answer it.
+function wildfireMainStart(inferno,recover){
+  const other=inferno==='player'?'ai':'player';
+  const p=pair(inferno,{[inferno]:'inferno',[other]:'temporal'});
+  p.run(`${NUM}
+    ['player','ai'].forEach(function(s){var q=G[s];q.hand=[];q.bank=[];q.discard=[];q.deadzone=[];q.cas=0;q.mp=30;q.actUsed=0;
+      q.leftFlank=null;q.rightFlank=null;q._firstDrawDone=true;q.deck=Array.from({length:30},()=>num(1,0));});
+    G.${inferno}.rankZone=num(1,0);G.${other}.rankZone=num(7,3);G.${other}.mp=2;
+    var wf=mkArea('inferno');G.${inferno}.deadzone=[wf];G.${inferno}.cas=1;G.${inferno}.areaTimers={Wildfire:1};
+    G._wfVisits={${inferno}:3,${other}:0};G._wfTurnTok={};
+    G.turn='${other}';G.phase='rally';G.mode='normal';ruFieldWatch();beginPhase('main');`);
+  assert.equal(p.run(`G.${other}.mp`),-1,'Wildfire fired at the start of the Main Phase: 2 - RP 3');
+  assert.equal(p.run('!!G.gameOver'),false,'the Main Phase is still to be played');
+  assert.equal(p.run('G.phase'),'main');
+  if(recover)p.run(`G.${other}.mp=3;`);
+  p.apply({t:'adv',s:other});
+  if(recover)assert.equal(p.run('!!G.gameOver'),false,'answered within the phase: no loss');
+  else{ assert.equal(p.run('!!G.gameOver'),true,'still past the line when the Main Phase ends: the loss');
+    assert.equal(p.run(`!!(G.eliminated||{})['${other}']&&!(G.eliminated||{})['${inferno}']`),true,'the seat Wildfire put past the line is the one that lost'); }
+  console.log(`PASS ${inferno} Wildfire at ${other}'s Main start: settles at the end of the Main Phase (${recover?'recovered — no loss':'still at -1 — loss'})`);
+}
+for(const t of ['player','ai']){burningStar(t,false);burningStar(t,true);t8Interrupted(t,true);t8Interrupted(t,false);}
+for(const i of ['player','ai']){wildfireMainStart(i,true);wildfireMainStart(i,false);}
