@@ -27904,7 +27904,11 @@ window.RU_V13_DELAYED_TRIGGER_NAMES={version:'v13.0.0-delayed-trigger-names',not
       say('Temporal 8: the cards discarded this turn return to '+sidePossLower(w)+' hand ('+names(back)+').','imp');
       if(elements.length)say('Temporal 8: discarded Elements return to their original Delta cards ('+names(elements)+').','imp');
       ask(w,'Temporal 8 — redo your Main Phase?','Temporal 8 has '+atkLeft(c)+' attack(s) left. Redo your Main Phase before attacking again?','Redo Main Phase',function(){
-        if(G.gameOver||G.turn!==w)return; say('Temporal 8: '+sideSubjectLabel(w)+' '+(isLocalHumanSeat(w)?'redo':'redoes')+' the Main Phase.','imp'); beginPhase('main');
+        if(G.gameOver||G.turn!==w)return;
+        // redoing the Main Phase is a use of Temporal 8's skill (its second part), so it gains its S value like every
+        // use — before the Battle Phase ends and its queued win check reads the MP
+        skillMP(w,c);
+        say('Temporal 8: '+sideSubjectLabel(w)+' '+(isLocalHumanSeat(w)?'redo':'redoes')+' the Main Phase.','imp'); beginPhase('main');
       },function(){});
     },{defer:true});
   });
