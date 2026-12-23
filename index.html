@@ -7193,11 +7193,22 @@ function useRetL3(idx,card){
   return useRetL2(idx,card);
 }
 // Perform one immediate avenging Rank Zone attack (the acting seat's) against the seat that attacked it.
+// The counterattack is a flow that goes on after the Retaliatory card that grants it, so that card's activation ends
+// first — its resolution, then the responses to it (a Retrograde Rift delay, a negation) — and the counterattack is
+// declared only if the card's effect still stands.
 function doCounterAttack(npBonus,opts){
   opts=opts||{};const me=ruActor(),p=G[me];
   if(!p.rankZone){log('No Rank Zone card able to counterattack.','info');return;}
   if(npBonus)buffNP(p.rankZone,npBonus);
-  window.offerCounterAttackRA(me,p.rankZone,Object.assign({},opts,{immediate:true}));
+  const rec=window.ruActCurrent?window.ruActCurrent():null;
+  const go=function(){
+    if(!G||G.gameOver)return;
+    if(rec&&rec.negated&&rec.negated!=='change')return;   // put off or negated: its counterattack does not happen now
+    const rz=G[me]&&G[me].rankZone;if(!rz)return;
+    window.offerCounterAttackRA(me,rz,Object.assign({},opts,{immediate:true}));
+  };
+  if(rec&&window.ruActFlush){window.ruActFlush(rec.n-1,go);return;}
+  go();
 }
 
 // ═══════════════════════════════════════════
